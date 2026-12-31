@@ -71,6 +71,9 @@ foreach ($name in "$stem.exe","$stem-1.bin") {
 $launcher="ArtemisOS-Setup-$version.exe"
 & "$PSScriptRoot\Build-GpuiUi.ps1" -Destination "$bundle\$launcher" -Payload $payload -Offline:$Offline
 [void][IO.Directory]::CreateDirectory("$bundle\licenses")
+foreach ($name in 'LICENSE','NOTICE') {
+    [IO.File]::Copy("$root\$name", "$bundle\licenses\ArtemisOS-$name.txt")
+}
 & "$PSScriptRoot\Write-DesktopNotices.ps1" -Installer -Destination "$bundle\licenses\Installer-Rust-NOTICES.txt"
 foreach ($license in @(Get-ChildItem "$app\licenses" -File)+@(Get-Item -LiteralPath $notices)){
     [IO.File]::Copy($license.FullName,"$bundle\licenses\$($license.Name)")

@@ -1,0 +1,20 @@
+ArtemisOS
+Copyright (c) ArtemisOS contributors
+
+The original ArtemisOS code and documentation in this repository are
+provided under the PolyForm Noncommercial License 1.0.0. See LICENSE or
+https://polyformproject.org/licenses/noncommercial/1.0.0 for the terms.
+Commercial use of those materials requires separate permission from the
+applicable rights holders.
+
+This notice does not change the terms for third-party software, assets,
+or portions of files covered by their own notices. In particular, see
+third-party/artemis-scrcpy-display/LICENSE and NOTICE for the scrcpy
+derivative, third-party/scrcpy-4.1/ for the earlier display stack, and
+stage/licenses/ for Android SDK and emulator terms.
+
+The Android system images, emulator binaries, SDK tools, and other
+separately obtained dependencies are not licensed by the root LICENSE.
+Consult the corresponding distribution and dependency notices for their
+terms. This repository does not grant permission to redistribute those
+components.
