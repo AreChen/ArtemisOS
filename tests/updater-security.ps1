@@ -44,7 +44,7 @@ try {
     [IO.File]::WriteAllText($config, 'http://192.168.1.1/', [Text.Encoding]::ASCII)
     Assert-Rejected { Get-UpdateBaseUri $fixture } '非本机明文 HTTP'
     [IO.File]::WriteAllText($config, 'http://127.0.0.1:18765/', [Text.Encoding]::ASCII)
-    [void](Get-UpdateBaseUri $fixture)
+    Assert-Rejected { Get-UpdateBaseUri $fixture } '本机明文 HTTP'
     $pending = Join-Path $fixture 'data\update\pending'
     Copy-Item -LiteralPath (Join-Path $fixture 'launch.ps1') -Destination (Join-Path $pending '0000.bak')
     $hash = (Get-FileHash -LiteralPath (Join-Path $pending '0000.bak') -Algorithm SHA256).Hash.ToLowerInvariant()

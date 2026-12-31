@@ -24,8 +24,9 @@ foreach($relative in @('update\core.ps1','update\server.txt','carrier-operators.
 foreach($name in @('ArtemisFrontend.exe','ArtemisFrontend.pdb')){[IO.File]::Copy((Join-Path $preview $name),(Join-Path $package ('stage\update\frontend\'+$name)),$true)}
 [IO.File]::WriteAllText((Join-Path $package 'stage\version.ini'),"[ArtemisOS]`r`nVersion=$Version`r`n",[Text.Encoding]::ASCII)
 foreach($file in @('installer.iss','ChineseSimplified.isl','tools\InstallerOtaConfig.iss','tools\Optimize-SparseFreshInstall.ps1')){[IO.File]::Copy((Join-Path $project $file),(Join-Path $package $file),$false)}
-$old='https://cloudx.playones.com/sd/YCsIY2UB/sources/ArtemisOS15-Display-Sources-1.0.6.zip?d'
-$new='https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/sources/ArtemisOS15-Display-Sources-1.0.6.zip'
+$archive='sources/ArtemisOS15-Display-Sources-1.0.6.zip'
+$old=[uri]::new([uri][IO.File]::ReadAllText((Join-Path $baseline 'update\server.txt')).Trim(),$archive+'?d').AbsoluteUri
+$new=[uri]::new([uri][IO.File]::ReadAllText((Join-Path $package 'stage\update\server.txt')).Trim(),$archive).AbsoluteUri
 foreach($relative in @('update\frontend\third-party\NOTICE.txt','update\frontend\third-party\sources.json')){
  $file=Join-Path $package ('stage\'+$relative)
  [IO.File]::WriteAllText($file,([IO.File]::ReadAllText($file).Replace($old,$new)),[Text.UTF8Encoding]::new($false))

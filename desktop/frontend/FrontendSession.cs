@@ -33,6 +33,7 @@ namespace ArtemisOS.Frontend
         private readonly long frontendTicks = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
         private readonly string logPath;
         private Process viewer, launcher;
+        private PreviewRuntime previewRuntime;
         private ProcessIdentity backendIdentity, backendChildIdentity;
         private SessionRecord record;
         private Task startTask, stopTask;
@@ -46,13 +47,15 @@ namespace ArtemisOS.Frontend
         private IntPtr viewerWindow;
 
         public readonly FrontendPaths Paths;
-        public readonly DeviceClient Device;
+        public DeviceClient Device { get; private set; }
         public event Action<string, string> StatusChanged;
         public event Action<IntPtr, int> ViewerReady;
         public event Action<Size> VideoSizeChanged;
         public event Action<string> ViewerDisconnected;
+        public event Action<string, bool> ApkDropStatus;
         public event Action CloseRequested;
         public bool Ready { get; private set; }
+        public bool BackendStartupFailed { get; private set; }
         public bool ViewerShouldActivate { get; private set; }
         public bool Updating { get { return updating; } }
         public string Serial { get { return "emulator-" + options.Port; } }
@@ -61,17 +64,26 @@ namespace ArtemisOS.Frontend
         public FrontendSession(FrontendOptions options)
         {
             this.options = options;
-            Paths = new FrontendPaths(options.Root);
-            Device = new DeviceClient(Paths.Adb, Serial);
-            Device.BeforeCommand = ValidateDevice;
+            Paths = new FrontendPaths(options.Root, options.Preview, options.Home, options.PreviewNative);
+            Device = CreateDevice();
             Directory.CreateDirectory(Paths.LogsDir);
             Directory.CreateDirectory(Paths.RuntimeDir);
             logPath = Path.Combine(Paths.LogsDir, "frontend-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + sessionId.Substring(0, 8) + ".log");
         }
 
+        private DeviceClient CreateDevice()
+        {
+            return new DeviceClient(Paths.Adb, Serial, options.Preview) { BeforeCommand = ValidateDevice };
+        }
+
         public Task StartAsync()
         {
             lock (gate) {
+#if ARTEMIS_ENGINE
+                // A queued reattach may reach the thread pool after the user
+                // has hidden this device or closed the workspace.
+                if (stopping || stopTask != null) return Task.FromResult(false);
+#endif
                 if (startTask == null) startTask = StartCoreAsync();
                 return startTask;
             }
@@ -85,18 +97,21 @@ namespace ArtemisOS.Frontend
                 Publish("正在启动", "准备 Android 运行环境…");
                 if (options.AttachSerial == null) {
                     await StartBackendAsync();
-                    StartUpdateChannel();
+                    if (!options.Preview) StartUpdateChannel();
                 } else {
                     backendChildIdentity = await Task.Run(() => FindBackendChild(null));
                     if (backendChildIdentity == null) throw new IOException("无法确认测试实例属于当前安装目录。");
+                    if (options.AttachedInstance != null && !options.AttachedInstance.Matches(backendChildIdentity))
+                        throw new IOException("实例已切换，已拒绝连接之前的端口。");
                     var state = await Device.ExecuteAsync("get-state");
                     if (!state.Success || state.Output.Trim() != "device") throw new IOException("指定的测试设备尚未连接。");
-                    Log("Development attach: backend lifecycle remains external.");
+                    Log("Display attached: backend lifecycle remains external.");
                 }
                 cancellation.Token.ThrowIfCancellationRequested();
                 await StartViewerAsync();
             } catch (OperationCanceledException) { Log("Startup cancelled."); }
             catch (Exception ex) {
+                BackendStartupFailed = options.PreviewNative && options.AttachSerial == null && backendChildIdentity == null;
                 Log(ex.ToString());
                 Publish("启动未完成", ex.Message);
                 Ready = false;
@@ -109,9 +124,17 @@ namespace ArtemisOS.Frontend
 
         private async Task StartBackendAsync()
         {
+            if (options.PreviewNative) {
+                previewRuntime = new PreviewRuntime(options, true, Log, OnPreviewUpdateRequested);
+                await Task.Run(() => previewRuntime.Start(cancellation.Token));
+                Device = CreateDevice();
+                backendChildIdentity = previewRuntime.Engine;
+                record = new SessionRecord { State = "ready", ActualRenderer = previewRuntime.ActualRenderer };
+                return;
+            }
             string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
             string recovery = Path.Combine(Paths.Root, "update", "recovery.ps1");
-            if (File.Exists(recovery)) {
+            if (!options.Preview && File.Exists(recovery)) {
                 var recovered = await Task.Run(() => ProcessRunner.Run(powershell,
                     new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", recovery }, 30000));
                 if (!recovered.Success) throw new IOException("上次更新恢复未完成，请查看更新日志。" + recovered.Error);
@@ -134,6 +157,9 @@ namespace ArtemisOS.Frontend
             var deadline = DateTime.UtcNow.AddMinutes(16);
             while (DateTime.UtcNow < deadline) {
                 cancellation.Token.ThrowIfCancellationRequested();
+                // The launcher writes the receipt before it exits. Read it after checking exit
+                // so a receipt written between the two checks cannot be missed.
+                bool launcherExited = launcher.HasExited;
                 record = ReadRecord();
                 if (record != null) {
                     if (record.State == "failed") throw new IOException(String.IsNullOrEmpty(record.Error) ? "Android 初始化失败，请查看运行日志。" : record.Error);
@@ -145,7 +171,7 @@ namespace ArtemisOS.Frontend
                         return;
                     }
                     Publish("正在启动", "Android 正在初始化，首次运行可能需要稍等…");
-                } else if (launcher.HasExited) {
+                } else if (launcherExited) {
                     throw new IOException("Android 启动器已退出，未创建会话。详细信息：" + logPath);
                 }
                 await Task.Delay(500, cancellation.Token);
@@ -157,7 +183,10 @@ namespace ArtemisOS.Frontend
         {
             string path = Path.Combine(Paths.RuntimeDir, sessionId + ".json");
             if (!File.Exists(path)) return null;
-            var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            Dictionary<string, object> data;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var reader = new StreamReader(stream))
+                data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
             Func<string, string> value = key => data.ContainsKey(key) && data[key] != null ? Convert.ToString(data[key]) : "";
             if (value("schemaVersion") != "1" || value("sessionId") != sessionId ||
                 !String.Equals(Path.GetFullPath(value("installRoot")).TrimEnd('\\', '/'), Paths.Root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase) ||
@@ -173,7 +202,7 @@ namespace ArtemisOS.Frontend
         private ProcessIdentity ValidateBackend(SessionRecord candidate)
         {
             var id = TryCapture(candidate.EmulatorPid);
-            string expected = Path.Combine(Paths.Root, "sdk", "emulator", "emulator.exe");
+            string expected = Paths.EmulatorExe;
             if (id == null || !String.Equals(id.Path, expected, StringComparison.OrdinalIgnoreCase) ||
                 id.StartTimeUtcTicks != candidate.EmulatorTicks || !id.IsCurrent())
                 throw new IOException("Android 后台进程身份已变化，无法安全操作。");
@@ -264,14 +293,46 @@ namespace ArtemisOS.Frontend
             } finally { lock (gate) { if (recoveryGeneration == generation) displayRecovering = false; } }
         }
 
+        #if ARTEMIS_ENGINE
+        private bool compatibilityRenderer;
         private async Task StartViewerAsync(bool activate = true)
+        {
+            try {
+                await StartDisplayProcessAsync(activate);
+                return;
+            }
+            catch (Exception ex) {
+                if (compatibilityRenderer || stopping || updating || cancellation.IsCancellationRequested ||
+                    !(ex is IOException || ex is TimeoutException)) throw;
+                Log("D3D11 viewer setup did not complete. Retrying with the compatibility renderer: " + ex.Message);
+                compatibilityRenderer = true;
+            }
+            await StopViewerAsync();
+            CheckRunning();
+            await StartDisplayProcessAsync(activate);
+        }
+        private async Task StartDisplayProcessAsync(bool activate)
+        #else
+        private async Task StartViewerAsync(bool activate = true)
+        #endif
         {
             await viewerGate.WaitAsync(cancellation.Token);
             try {
             CheckRunning();
             Publish("正在连接画面", "独立显示窗口正在就绪…");
             string title = "ArtemisOS Display " + sessionId;
-            var args = new List<string>(ViewerArguments.Build(Serial, title, ViewerArguments.ReadMaxFps(Paths.Root)));
+            int fps = options.AttachedInstance == null ? ViewerArguments.ReadMaxFps(options.Home) : options.AttachedInstance.Fps;
+            bool workspace = options.AttachedInstance != null;
+            if (workspace) ValidateDevice();
+            var args = new List<string>(ViewerArguments.Build(Serial, title, fps, options.Preview, workspace));
+#if ARTEMIS_ENGINE
+            // scrcpy 5.2 negotiates hardware decoding and falls back to software
+            // when the driver's D3D11VA implementation is unavailable.
+            if (!compatibilityRenderer) {
+                int driver = args.IndexOf("--render-driver=direct3d");
+                if (driver >= 0) args[driver] = "--render-driver=direct3d11";
+            }
+#endif
             args.Add("--window-x=-30000");
             args.Add("--window-y=-30000");
             args.Add("--window-width=360");
@@ -341,15 +402,26 @@ namespace ArtemisOS.Frontend
                 bool recover = displayRecovery.Observe(e.Data, DateTime.UtcNow);
                 if (recover) frameFaultReported = true;
             Log(e.Data);
+            var installStatus = ApkDropStatus;
+            if (installStatus != null) {
+                var apk = Regex.Match(e.Data, @"^(?:INFO: Installing (?<start>.+\.apk)\.\.\.|INFO: (?<done>.+\.apk) successfully installed|ERROR: Failed to install (?<error>.+\.apk))$", RegexOptions.IgnoreCase);
+                if (apk.Success) {
+                    string key = apk.Groups["start"].Success ? "start" : apk.Groups["done"].Success ? "done" : "error";
+                    string filename = apk.Groups[key].Value.Replace('/', '\\');
+                    string name = filename.Substring(filename.LastIndexOf('\\') + 1);
+                    string prefix = key == "start" ? "正在安装 " : key == "done" ? "已安装 " : "安装失败：";
+                    installStatus(prefix + name, key != "start");
+                }
+            }
             if (recover) {
                 Task recovery = RecoverDisplayAsync("连续视频帧更新失败，重建显示器连接。");
                 return;
             }
-            var match = Regex.Match(e.Data, @"Texture:\s*(\d+)x(\d+)");
-            if (match.Success) {
+            int width, height;
+            if (ViewerArguments.TryReadTextureSize(e.Data, out width, out height)) {
                 textureReady = true;
                 var handler = VideoSizeChanged;
-                if (handler != null) handler(new Size(Int32.Parse(match.Groups[1].Value), Int32.Parse(match.Groups[2].Value)));
+                if (handler != null) handler(new Size(width, height));
             }
             }
         }
@@ -359,8 +431,10 @@ namespace ArtemisOS.Frontend
             await viewerGate.WaitAsync();
             try {
             Process process;
+            IntPtr previousWindow;
             lock (gate) {
                 process = viewer;
+                previousWindow = viewerWindow;
                 viewer = null; // Late output and intentional exit cannot fault the replacement viewer.
                 viewerWindow = IntPtr.Zero;
                 Ready = false;
@@ -369,7 +443,8 @@ namespace ArtemisOS.Frontend
             try { await Task.Run(delegate {
                 try {
                     if (process.HasExited) return;
-                    IntPtr window = NativeDisplay.FindViewer(process.Id, "ArtemisOS Display " + sessionId);
+                    IntPtr window = NativeDisplay.IsViewer(previousWindow, process.Id) ? previousWindow :
+                        NativeDisplay.FindViewer(process.Id, "ArtemisOS Display " + sessionId);
                     if (window != IntPtr.Zero) NativeDisplay.PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
                     if (!process.WaitForExit(3000)) {
                         NativeDisplay.StopOwned(process);
@@ -415,15 +490,20 @@ namespace ArtemisOS.Frontend
                 if (!launcher.HasExited) await Task.Run(() => NativeDisplay.StopOwned(launcher));
                 wrappers.AddRange(await Task.Run(() => FindLauncherChildren(launcher)));
             }
-            if (startTask != null) await Task.WhenAny(startTask, Task.Delay(10000));
+            if (startTask != null) {
+                if (previewRuntime != null) await startTask;
+                else await Task.WhenAny(startTask, Task.Delay(10000));
+            }
             await StopViewerAsync();
-            if (!updating && options.AttachSerial == null && !options.KeepBackend) {
+            if (previewRuntime != null && !options.KeepBackend) {
+                await Task.Run(() => previewRuntime.Stop());
+            } else if (!updating && options.AttachSerial == null && !options.KeepBackend) {
                 try {
                     if (record == null) record = ReadRecord();
                     if (backendIdentity == null && record != null && record.EmulatorPid > 0) {
                         var candidate = await Task.Run(() => TryCapture(record.EmulatorPid));
                         if (candidate != null && candidate.StartTimeUtcTicks == record.EmulatorTicks &&
-                            String.Equals(candidate.Path, Path.Combine(Paths.Root, "sdk", "emulator", "emulator.exe"), StringComparison.OrdinalIgnoreCase) &&
+                            String.Equals(candidate.Path, Paths.EmulatorExe, StringComparison.OrdinalIgnoreCase) &&
                             launcher != null && candidate.ParentPid == launcher.Id) backendIdentity = candidate;
                     }
                     if (backendIdentity != null) wrappers.Add(backendIdentity);
@@ -439,7 +519,10 @@ namespace ArtemisOS.Frontend
                         if (!killedGracefully) {
                             // Shutdown is already bound to the verified child;
                             // do not wait behind a long UI install/import queue.
-                            await Task.Run(() => ProcessRunner.Run(Paths.Adb, new[] { "-s", Serial, "emu", "kill" }, 5000));
+                            var shutdown = options.Preview
+                                ? new[] { "-s", DeviceClient.TransportSerial(Serial, true), "shell", "reboot", "-p" }
+                                : new[] { "-s", Serial, "emu", "kill" };
+                            await Task.Run(() => ProcessRunner.Run(Paths.Adb, shutdown, 5000));
                             killedGracefully = true;
                         }
                         await WaitForExitAsync(child, 10000);
@@ -466,7 +549,7 @@ namespace ArtemisOS.Frontend
                 using (var results = query.Get()) foreach (System.Management.ManagementObject row in results) using (row) {
                     var id = TryCapture(Convert.ToInt32(row["ProcessId"]));
                     if (id != null && id.StartTimeUtcTicks >= since &&
-                        String.Equals(id.Path, Path.Combine(Paths.Root, "sdk", "emulator", "emulator.exe"), StringComparison.OrdinalIgnoreCase)) found.Add(id);
+                        String.Equals(id.Path, Paths.EmulatorExe, StringComparison.OrdinalIgnoreCase)) found.Add(id);
                 }
             }
             return found;
@@ -479,10 +562,12 @@ namespace ArtemisOS.Frontend
                 using (var results = query.Get()) foreach (System.Management.ManagementObject row in results) {
                     using (row) {
                         var child = TryCapture(Convert.ToInt32(row["ProcessId"]));
-                        string prefix = Path.Combine(Paths.Root, "sdk", "emulator") + Path.DirectorySeparatorChar;
+                        string prefix = Paths.EmulatorDir + Path.DirectorySeparatorChar;
+                        bool instanceMatches = PreviewRuntime.MatchesInstance(child == null ? null : child.CommandLine, options.Port, true) ||
+                            (options.Preview && PreviewRuntime.MatchesInstance(child == null ? null : child.CommandLine, options.Port, false));
                         if (child != null && child.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
                             Regex.IsMatch(Path.GetFileName(child.Path), @"^qemu-system-x86_64(?:-headless)?\.exe$", RegexOptions.IgnoreCase) &&
-                            Regex.IsMatch(child.CommandLine ?? "", @"(?:^|\s)-port\s+" + options.Port + @"(?:\s|$)") && child.IsCurrent()) return child;
+                            instanceMatches && child.IsCurrent()) return child;
                     }
                 }
             }
@@ -574,6 +659,17 @@ namespace ArtemisOS.Frontend
                     if (!stopping && !updating) await Task.Delay(1000);
                 }
             });
+        }
+
+        private void OnPreviewUpdateRequested()
+        {
+            lock (gate) {
+                if (stopping || updating || disposed) return;
+                updating = true;
+            }
+            Publish("正在更新", "正在保存状态并关闭 Android…");
+            var close = CloseRequested;
+            if (close != null) close();
         }
 
         private void ClosePipe()

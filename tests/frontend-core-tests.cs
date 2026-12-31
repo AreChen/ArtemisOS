@@ -118,6 +118,10 @@ internal static class FrontendCoreTests
     {
         Test("Viewer FPS defaults, dynamic limits and invalid explicit rates", delegate {
             Check(ViewerArguments.DefaultMaxFps == 60 && ViewerArguments.MaximumMaxFps == 240, "FPS constants disagree with the settings contract.");
+            int texW, texH;
+            Check(ViewerArguments.TryReadTextureSize("INFO: Texture: 720x1600", out texW, out texH) && texW==720 && texH==1600, "Software texture lost.");
+            Check(ViewerArguments.TryReadTextureSize("INFO: Texture (D3D11VA): 1600x720", out texW, out texH) && texW==1600 && texH==720, "scrcpy 5.2 hardware texture lost.");
+            Check(!ViewerArguments.TryReadTextureSize("Texture: 0x0", out texW, out texH), "Invalid size signalled ready.");
             Check(ViewerArguments.Build("emulator-5554", "default").Contains("--max-fps=60"), "Legacy Build did not default to 60 FPS.");
             foreach (int rate in new[] { 1, 20, 30, 60, 90, 120, 144, 240 }) {
                 string[] actual = ViewerArguments.Build("emulator-5554", "动态帧率", rate);

@@ -5,7 +5,7 @@ replacement/debugging rights. sources.json pins all binary, notice and source
 archive hashes. BUILDING.md records original build recipes and evidence limits.
 
 Complete sources are separately offered at the same public distribution place:
-https://cloudx.playones.com/sd/YCsIY2UB/sources/ArtemisOS15-Display-Sources-1.0.6.zip?d
+sources/ArtemisOS15-Display-Sources-1.0.6.zip
 
 Relative to update/server.txt: sources/ArtemisOS15-Display-Sources-1.0.6.zip
 (preserve ?d). The publisher must upload and verify public read access before

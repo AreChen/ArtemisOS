@@ -171,6 +171,88 @@ function Get-ArtemisSdCard([string]$AvdPath, [string[]]$ConfigLines, [string]$Ma
     return $cardPath
 }
 
+function Start-ArtemisEmulatorProcess([string]$Executable, [string[]]$Arguments, [string]$Stdout, [string]$Stderr, [hashtable]$GraphicsEnvironment) {
+    $previousEnvironment = @{}
+    try {
+        foreach ($name in $GraphicsEnvironment.Keys) {
+            $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $GraphicsEnvironment[$name], 'Process')
+        }
+        return Start-Process -FilePath $Executable -ArgumentList $Arguments -WorkingDirectory (Split-Path -Parent $Executable) -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr -WindowStyle Hidden -PassThru
+    } finally {
+        foreach ($name in $previousEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+        }
+    }
+}
+
+function Set-EmulatorNormalPriority([int]$EmulatorId, [string]$Stderr) {
+    try {
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $EmulatorId AND Name = 'qemu-system-x86_64.exe'" -ErrorAction Stop)
+        foreach ($processId in (@($EmulatorId) + @($children | ForEach-Object { $_.ProcessId }))) {
+            $emulatorProcess = Get-Process -Id $processId -ErrorAction SilentlyContinue
+            if ($null -ne $emulatorProcess -and $emulatorProcess.PriorityClass -in @('Idle','BelowNormal')) {
+                $emulatorProcess.PriorityClass = [Diagnostics.ProcessPriorityClass]::Normal
+            }
+        }
+    } catch {
+        try { Add-Content -LiteralPath $Stderr -Value ("无法调整模拟器进程优先级：" + $_.Exception.Message) -Encoding UTF8 } catch { }
+    }
+}
+
+function Wait-ArtemisGraphicsStartup($Process, [string]$Stdout, [string]$Stderr, [bool]$ConfirmVulkan) {
+    $earliest = [DateTime]::UtcNow.AddSeconds(3)
+    $deadline = $earliest.AddSeconds(17)
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "模拟器启动失败，诊断日志位于：`r`n$Stderr`r`n$Stdout" }
+        if ([DateTime]::UtcNow -ge $earliest) {
+            if (-not $ConfirmVulkan) { return }
+            $report = Select-String -LiteralPath $Stdout -Pattern '\|\s+Graphics Adapter\s+Android Emulator OpenGL ES Translator' -List -ErrorAction SilentlyContinue
+            if ($report) {
+                if (Test-ArtemisHardwareVulkanDescription $report.Line) { return }
+                throw 'ANGLE 未使用硬件 Vulkan。'
+            }
+        }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw '模拟器未及时报告硬件 Vulkan 渲染器。'
+}
+
+function Stop-ArtemisGraphicsAttempt($Process, [string]$InstallRoot, [int]$Port) {
+    if ($null -ne $Process -and -not $Process.HasExited) {
+        $serial = "emulator-$Port"
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($Process.Id)" -ErrorAction Stop
+        if (-not $Process.HasExited) {
+            if (-not (Test-ArtemisEmulatorOwnership $owner $InstallRoot $Process.Id $serial)) {
+                throw '无法确认启动进程归属，无法安全切换渲染器。'
+            }
+            $qemuRoot = Join-Path $InstallRoot 'sdk\emulator\qemu\windows-x86_64'
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Process.Id)" -ErrorAction Stop | Where-Object {
+                $_.ExecutablePath -in @((Join-Path $qemuRoot 'qemu-system-x86_64.exe'), (Join-Path $qemuRoot 'qemu-system-x86_64-headless.exe'))
+            })
+            $ownedPids = @($Process.Id) + @($children | ForEach-Object { $_.ProcessId })
+            $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+            if (-not $listeners.Count -or @($listeners | Where-Object { $_.OwningProcess -notin $ownedPids }).Count) {
+                throw '无法确认模拟器控制端口归属，无法安全切换渲染器。'
+            }
+            $adb = Join-Path $InstallRoot 'sdk\platform-tools\adb.exe'
+            $request = Start-Process -FilePath $adb -ArgumentList @('-s', $serial, 'emu', 'kill') -WindowStyle Hidden -PassThru
+            try { if (-not $request.WaitForExit(5000)) { $request.Kill() } }
+            finally { $request.Dispose() }
+            if (-not $Process.WaitForExit(10000)) { throw '模拟器未退出，无法安全切换渲染器。' }
+        }
+    }
+    # The ADB device list can lag the backend exit briefly.
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        try { [void](Get-ArtemisLaunchPort $Port); return }
+        catch {
+            if ($attempt -eq 10) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
 $launchMutex = $null
 $process = $null
 $sessionCreated = $false
@@ -297,9 +379,9 @@ vm.heapSize=256
     $preferences = Get-ArtemisPreferences
     $resources = Get-ArtemisResources $preferences.Profile
     $display = Get-ArtemisDisplay $preferences.Resolution
-    $renderer = Get-ArtemisGraphics $preferences.Graphics $Graphics
-    $graphicsRuntime = Get-ArtemisGraphicsRuntime $renderer
-    $graphicsDevice = if ($renderer -in @('vulkan_intel', 'vulkan_amd')) { Get-ArtemisSelectedVulkanDevice -Renderer $renderer -DeviceId $preferences.GraphicsDevice } else { '' }
+    $preferredRenderer = Get-ArtemisGraphics $preferences.Graphics $Graphics
+    $renderers = @(Get-ArtemisGraphicsCandidates $preferredRenderer)
+    $graphicsDevice = if ($preferredRenderer -in @('vulkan_intel', 'vulkan_amd')) { Get-ArtemisSelectedVulkanDevice -Renderer $preferredRenderer -DeviceId $preferences.GraphicsDevice } else { '' }
     $configLines = [IO.File]::ReadAllLines($configPath)
     $sdcardPath = Get-ArtemisSdCard $avdPath $configLines (Join-Path $sdkRoot 'emulator\mksdcard.exe')
     $configLines = Set-ConfigValue $configLines 'AvdId' $avdName
@@ -315,27 +397,33 @@ vm.heapSize=256
     [IO.File]::WriteAllLines($configPath, [string[]]$configLines, $utf8)
 
     $simProfile = New-ArtemisSimProfile $preferences.Carrier
-    $arguments = @('-avd', $avdName, '-gpu', $graphicsRuntime.GpuMode, '-no-snapshot', '-port', [string]$Port, '-timezone', 'Asia/Shanghai', '-icc-profile', ('"' + $simProfile + '"'))
-    foreach ($feature in $graphicsRuntime.DisabledFeatures) { $arguments += @('-feature', ('-' + $feature)) }
+    $arguments = @('-avd', $avdName, '-no-snapshot', '-port', [string]$Port, '-timezone', 'Asia/Shanghai', '-icc-profile', ('"' + $simProfile + '"'))
     $arguments += @('-sdcard', ('"' + $sdcardPath + '"'))
     if ($preferences.VideoCompat -eq '1') { $arguments += @('-feature', '-HardwareDecoder') }
     $state = Read-ArtemisKeyValues $script:ArtemisStatePath
     if ($state['locale'] -ne '1') { $arguments += @('-change-locale', 'zh-CN') }
     $arguments += @($launchMode.EmulatorArguments)
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-    $stdout = Join-Path $logRoot ($stamp + '-stdout.log')
-    $stderr = Join-Path $logRoot ($stamp + '-stderr.log')
-    $graphicsEnvironment = Get-ArtemisGraphicsEnvironment $renderer (Split-Path -Parent $emulator) $graphicsDevice
-    $previousEnvironment = @{}
-    try {
-        foreach ($name in $graphicsEnvironment.Keys) {
-            $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-            [Environment]::SetEnvironmentVariable($name, $graphicsEnvironment[$name], 'Process')
-        }
-        $process = Start-Process -FilePath $emulator -ArgumentList $arguments -WorkingDirectory (Split-Path -Parent $emulator) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
-    } finally {
-        foreach ($name in $previousEnvironment.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+    foreach ($renderer in $renderers) {
+        $stdout = Join-Path $logRoot ($stamp + '-' + $renderer + '-stdout.log')
+        $stderr = Join-Path $logRoot ($stamp + '-' + $renderer + '-stderr.log')
+        try {
+            $graphicsRuntime = Get-ArtemisGraphicsRuntime $renderer
+            $attemptArguments = $arguments + @('-gpu', $graphicsRuntime.GpuMode)
+            foreach ($feature in $graphicsRuntime.DisabledFeatures) { $attemptArguments += @('-feature', ('-' + $feature)) }
+            $graphicsEnvironment = Get-ArtemisGraphicsEnvironment $renderer (Split-Path -Parent $emulator) $graphicsDevice
+            $process = Start-ArtemisEmulatorProcess $emulator $attemptArguments $stdout $stderr $graphicsEnvironment
+            Set-EmulatorNormalPriority $process.Id $stderr
+            Wait-ArtemisGraphicsStartup $process $stdout $stderr ($preferredRenderer -eq 'auto' -and $renderer -eq 'vulkan')
+            # The QEMU child can appear after its wrapper during startup.
+            Set-EmulatorNormalPriority $process.Id $stderr
+            break
+        } catch {
+            if ($renderer -eq $renderers[-1]) { throw }
+            $failure = "自动渲染模式 $renderer 启动失败：$($_.Exception.Message)"
+            Add-Content -LiteralPath (Join-Path $logRoot ($stamp + '-graphics.log')) -Value $failure -Encoding UTF8
+            Stop-ArtemisGraphicsAttempt $process $installRoot $Port
+            $process = $null
         }
     }
     if ($ExternalDisplay) {
@@ -343,27 +431,6 @@ vm.heapSize=256
         New-ArtemisFrontendSession -InstallRoot $installRoot -SessionId $SessionId -Serial "emulator-$Port" -EmulatorPid $process.Id -EmulatorStartTimeUtcTicks $emulatorTicks -FrontendPid $FrontendPid -FrontendStartTimeUtcTicks $FrontendStartTimeUtcTicks -GraphicsOverride $Graphics -GraphicsRenderer $renderer -GraphicsDevice $graphicsDevice -StdoutLog $stdout -StderrLog $stderr
         $sessionCreated = $true
     }
-    function Set-EmulatorNormalPriority([int]$EmulatorId) {
-        try {
-            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $EmulatorId AND Name = 'qemu-system-x86_64.exe'" -ErrorAction Stop)
-            foreach ($processId in (@($EmulatorId) + @($children | ForEach-Object { $_.ProcessId }))) {
-                $emulatorProcess = Get-Process -Id $processId -ErrorAction SilentlyContinue
-                if ($null -ne $emulatorProcess -and $emulatorProcess.PriorityClass -in @('Idle','BelowNormal')) {
-                    $emulatorProcess.PriorityClass = [Diagnostics.ProcessPriorityClass]::Normal
-                }
-            }
-        } catch {
-            try { Add-Content -LiteralPath $stderr -Value ("无法调整模拟器进程优先级：" + $_.Exception.Message) -Encoding UTF8 } catch { }
-        }
-    }
-    Set-EmulatorNormalPriority $process.Id
-    Start-Sleep -Seconds 3
-    $process.Refresh()
-    if ($process.HasExited -and $process.ExitCode -ne 0) {
-        throw "模拟器启动失败，诊断日志位于：`r`n$stderr`r`n$stdout"
-    }
-    # The QEMU child can appear after the parent; normalize it after startup too.
-    Set-EmulatorNormalPriority $process.Id
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $initialize = Join-Path $installRoot 'initialize.ps1'
     $initializeArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $initialize + '"'), '-Serial', "emulator-$Port", '-EmulatorPid', [string]$process.Id, '-GraphicsRenderer', $renderer)

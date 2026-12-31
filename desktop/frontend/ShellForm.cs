@@ -23,7 +23,7 @@ namespace ArtemisOS.Frontend
         private readonly List<ToolButton> tools = new List<ToolButton>();
         private readonly ToolTip tips = new ToolTip { InitialDelay = 450, ReshowDelay = 150, AutoPopDelay = 5000 };
         private readonly SemaphoreSlim actions = new SemaphoreSlim(1, 1);
-        private readonly ToolButton minimize, close, reconnect;
+        private readonly ToolButton pin, minimize, close, reconnect;
         private readonly System.Windows.Forms.Timer noticeTimer = new System.Windows.Forms.Timer { Interval = 4500 };
         private readonly System.Windows.Forms.Timer displayChangeTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         private FrontendSession session;
@@ -39,6 +39,11 @@ namespace ArtemisOS.Frontend
         private Image logo;
         private Bitmap headerLogo, loadingLogo;
         private ContextMenuStrip moreMenu;
+        private readonly TextBox failureDetails = new TextBox {
+            Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical,
+            BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(8, 12, 18), ForeColor = Muted,
+            Visible = false, TabStop = true, AccessibleName = "完整错误信息和启动日志路径"
+        };
 
         public ShellForm(FrontendOptions options)
         {
@@ -51,17 +56,23 @@ namespace ArtemisOS.Frontend
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             KeyPreview = true;
-            Text = "ArtemisOS 15";
-            var paths = new FrontendPaths(options.Root);
+            Text = options.Preview ? "ArtemisOS 17 Preview" : "ArtemisOS 15";
+            var paths = new FrontendPaths(options.Root, options.Preview);
             version = paths.Version;
             Text += " v" + version;
+            if (options.PreviewNative) Text += "  ·  #" + options.Instance.ToString("00");
             string icon = Path.Combine(options.Root, "ArtemisOS15.ico");
-            if (File.Exists(icon)) {
+            if (options.PreviewNative) Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            else if (File.Exists(icon)) {
                 Icon = new Icon(icon);
             }
             string brand = Path.Combine(paths.AssetsDir, "scrcpy.png");
             if (File.Exists(brand)) using (var source = Image.FromFile(brand)) logo = new Bitmap(source);
-            ReadPreferences();
+            if (!options.PreviewNative) ReadPreferences();
+            if (options.Preview) {
+                pin = HeaderButton("pin", "窗口置顶", ToggleTopMost);
+                pin.TabStop = true;
+            }
             minimize = HeaderButton("minimize", "最小化", delegate { WindowState = FormWindowState.Minimized; });
             close = HeaderButton("close", "关闭模拟器", delegate { Close(); });
             AddTool("back", "返回  ·  Esc", () => Key(4));
@@ -72,13 +83,27 @@ namespace ArtemisOS.Frontend
             AddTool("rotate", "切换横竖屏（手动方向）  ·  Ctrl+R", Rotate);
             AddTool("power", "亮屏 / 息屏", () => Key(26));
             AddTool("screenshot", "截图  ·  Ctrl+S", Screenshot);
-            AddTool("install", "安装 APK  ·  Ctrl+I", Install);
+            AddTool("install", "安装 APK，或把 APK 拖到窗口  ·  Ctrl+I", Install);
             AddTool("import", "导入文件  ·  Ctrl+O", Import);
             AddTool("settings", "配置模拟器", Configure);
             AddTool("more", "更多操作", ShowMore);
             reconnect = new ToolButton("reconnect") { Text = "重新连接", Visible = false, TabStop = true, AccessibleName = "重新连接画面" };
-            reconnect.Click += async delegate { await RunAction(async delegate { failure = null; await session.ReconnectAsync(); }); };
+            reconnect.Click += async delegate {
+                await RunAction(async delegate {
+                    if (session.BackendStartupFailed) {
+                        string logs = Path.Combine(options.Home, "logs");
+                        OpenFolder(Directory.Exists(logs) ? logs : session.Paths.LogsDir);
+                        return;
+                    }
+                    failure = null;
+                    UpdateLayout();
+                    await session.ReconnectAsync();
+                });
+            };
             Controls.Add(reconnect);
+            Controls.Add(failureDetails);
+            EnableApkDrop(this);
+            foreach (var button in tools) EnableApkDrop(button);
             noticeTimer.Tick += delegate { noticeTimer.Stop(); notice = null; InvalidateFooter(); };
             displayChangeTimer.Tick += async delegate {
                 displayChangeTimer.Stop();
@@ -88,11 +113,19 @@ namespace ArtemisOS.Frontend
                 UpdateLayout();
                 if (session.Ready) await session.RecoverDisplayAsync("Windows 显示器、分辨率或 DPI 已改变。");
             };
-            Shown += async delegate {
-                scale = NativeDisplay.Scale(Handle);
+            if (options.PreviewNative) {
                 var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-                FitWindowToVideo(true);
-                Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+                Location = new Point(area.Left + area.Width / 4, area.Top + area.Height / 4);
+                ReadPreviewPreferences();
+                FitPreviewWindow(area, true);
+            }
+            Shown += async delegate {
+                if (!options.PreviewNative) {
+                    scale = NativeDisplay.Scale(Handle);
+                    var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                    FitWindowToVideo(true);
+                    Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+                }
                 NativeDisplay.StyleShell(Handle);
                 UpdateLayout();
                 await StartSession();
@@ -106,6 +139,16 @@ namespace ArtemisOS.Frontend
             button.Click += delegate { action(); };
             Controls.Add(button);
             return button;
+        }
+
+        private void ToggleTopMost()
+        {
+            TopMost = !TopMost;
+            pin.IsToggled = TopMost;
+            string hint = TopMost ? "取消窗口置顶" : "窗口置顶";
+            pin.AccessibleName = hint;
+            tips.SetToolTip(pin, hint);
+            pin.Invalidate();
         }
 
         private void AddTool(string kind, string hint, Func<Task> action)
@@ -123,6 +166,11 @@ namespace ArtemisOS.Frontend
 
         private async Task StartSession()
         {
+            if (options.PreviewNative) {
+                ReadPreviewPreferences();
+                FitWindowToVideo(false);
+                UpdateLayout();
+            }
             var current = new FrontendSession(options);
             session = current;
             current.StatusChanged += (title, message) => UI(delegate {
@@ -161,13 +209,18 @@ namespace ArtemisOS.Frontend
                 if (session != current || closing || current.Updating) return;
                 if (videoWindow != IntPtr.Zero) NativeDisplay.ShowWindow(videoWindow, 0);
                 videoWindow = IntPtr.Zero;
-                status = "连接已中断";
+                status = current.BackendStartupFailed ? "Android 启动失败" : "连接已中断";
                 detail = message;
                 failure = message;
+                reconnect.Text = current.BackendStartupFailed ? "打开启动日志" : "重新连接";
+                reconnect.AccessibleName = current.BackendStartupFailed ? reconnect.Text : "重新连接画面";
                 reconnect.Visible = true;
                 UpdateLayout(); UpdateButtons(); Invalidate();
             });
             current.CloseRequested += () => UI(delegate { if (session == current) Close(); });
+            current.ApkDropStatus += (message, complete) => UI(delegate {
+                if (session == current && !closing && !current.Updating) Notify(message, complete);
+            });
             UpdateButtons();
             await current.StartAsync();
         }
@@ -232,14 +285,20 @@ namespace ArtemisOS.Frontend
             Notify("已恢复应用方向控制");
         }
 
+        private string ScreenshotFolder()
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "ArtemisOS");
+            return options.Instance == 1 ? folder : Path.Combine(folder, "Instance-" + options.Instance.ToString("00"));
+        }
+
         private async Task Screenshot()
         {
             await EnsureDevice();
-            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "ArtemisOS");
+            string folder = ScreenshotFolder();
             Directory.CreateDirectory(folder);
             string path = Path.Combine(folder, "ArtemisOS-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png");
             Check(await session.Device.ScreenshotAsync(path));
-            Notify("截图已保存到“图片 / ArtemisOS”");
+            Notify("截图已保存到“图片 / ArtemisOS" + (options.Instance == 1 ? "" : " / Instance-" + options.Instance.ToString("00")) + "”");
         }
 
         private async Task Install()
@@ -247,11 +306,52 @@ namespace ArtemisOS.Frontend
             await EnsureDevice();
             using (var picker = new OpenFileDialog { Title = "选择要安装的 APK", Filter = "Android 应用 (*.apk)|*.apk", CheckFileExists = true, Multiselect = false }) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
-                await EnsureDevice();
-                Notify("正在安装 " + Path.GetFileName(picker.FileName) + "…", false);
-                Check(await session.Device.InstallAsync(picker.FileName));
-                Notify("应用安装完成");
+                await InstallApks(new[] { picker.FileName });
             }
+        }
+
+        private void EnableApkDrop(Control surface)
+        {
+            surface.AllowDrop = true;
+            surface.DragEnter += UpdateDropEffect;
+            surface.DragOver += UpdateDropEffect;
+            surface.DragDrop += async delegate(object sender, DragEventArgs args) {
+                if (DropReady) {
+                    string[] files = DroppedApks(args);
+                    if (files.Length > 0) await RunAction(() => InstallApks(files));
+                }
+            };
+        }
+
+        private bool DropReady { get { return session != null && session.Ready && !session.Updating && !closing && !busy; } }
+
+        private void UpdateDropEffect(object sender, DragEventArgs args)
+        {
+            args.Effect = DropReady && (args.AllowedEffect & DragDropEffects.Copy) != 0 && DroppedApks(args).Length > 0
+                ? DragDropEffects.Copy : DragDropEffects.None;
+        }
+
+        private static string[] DroppedApks(DragEventArgs args)
+        {
+            if (args.Data == null || !args.Data.GetDataPresent(DataFormats.FileDrop, false)) return new string[0];
+            var paths = args.Data.GetData(DataFormats.FileDrop, false) as string[];
+            if (paths == null) return new string[0];
+            return Array.FindAll(paths, path => !String.IsNullOrEmpty(path) && path.EndsWith(".apk", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private async Task InstallApks(string[] paths)
+        {
+            int installed = 0;
+            var failures = new List<string>();
+            foreach (string path in paths) {
+                await EnsureDevice();
+                string name = Path.GetFileName(path);
+                Notify("正在安装 " + name + "…", false);
+                try { Check(await session.Device.InstallAsync(path)); installed++; }
+                catch (Exception ex) { failures.Add(name + "：" + ex.Message); }
+            }
+            Notify("已安装 " + installed + " 个应用");
+            if (failures.Count > 0) throw new IOException(String.Join(Environment.NewLine, failures));
         }
 
         private async Task Import()
@@ -270,21 +370,20 @@ namespace ArtemisOS.Frontend
             }
         }
 
-        private async Task Configure()
+        private Task Configure()
         {
-            string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-            var result = await Task.Run(() => ProcessRunner.Run(powershell,
-                new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", session.Paths.ConfigureScript }, 86400000));
-            Check(result);
-            ReadPreferences();
-            Invalidate();
-            Notify("配置已关闭；更改配置后，请重启模拟器生效");
+            if (PreviewSettings.ShowDialog(options.Home, this, options.Preview) == DialogResult.OK) {
+                if (!options.PreviewNative) ReadPreferences();
+                Notify("配置已保存；可从“更多”重启模拟器应用设置");
+            }
+            return Task.FromResult(0);
         }
 
         private ContextMenuStrip CreateMoreMenu()
         {
             var menu = new ContextMenuStrip { BackColor = Rail, ForeColor = Ink, ShowImageMargin = false, Font = Font };
             menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors());
+            if (options.PreviewNative) menu.Items.Add("多开管理器").Click += delegate { InstanceHost.Launch("--manager"); };
             var reconnectItem = menu.Items.Add("重新连接画面");
             reconnectItem.Name = "reconnect";
             reconnectItem.Click += async delegate { await RunAction(() => session.ReconnectAsync()); };
@@ -296,7 +395,7 @@ namespace ArtemisOS.Frontend
             autoRotation.Click += async delegate { await RunQuickAction(RestoreRotation); };
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("打开截图文件夹").Click += delegate {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "ArtemisOS");
+                string path = ScreenshotFolder();
                 Directory.CreateDirectory(path); OpenFolder(path);
             };
             menu.Items.Add("打开运行日志").Click += delegate { OpenFolder(session.Paths.LogsDir); };
@@ -313,7 +412,7 @@ namespace ArtemisOS.Frontend
         {
             if (moreMenu == null) moreMenu = CreateMoreMenu();
             bool available = session != null && !closing && !session.Updating;
-            moreMenu.Items["reconnect"].Enabled = available;
+            moreMenu.Items["reconnect"].Enabled = available && !session.BackendStartupFailed;
             moreMenu.Items["restart"].Enabled = available && options.AttachSerial == null;
             moreMenu.Items["restoreRotation"].Enabled = available && session.Ready;
             return moreMenu;
@@ -343,6 +442,12 @@ namespace ArtemisOS.Frontend
             await previous.StopAsync();
             previous.Dispose();
             if (closing) return;
+            session = null;
+            if (options.PreviewNative && options.AttachSerial == null && PreviewSettings.Load(options.Home).Frontend == "native") {
+                Program.RestartPreview(options);
+                Close();
+                return;
+            }
             await StartSession();
         }
 
@@ -384,13 +489,14 @@ namespace ArtemisOS.Frontend
         private void ReadPreferences()
         {
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string file = Path.Combine(options.Root, "data", "preferences.ini");
+            string file = Path.Combine(options.Home, "data", "preferences.ini");
             if (File.Exists(file)) foreach (string line in File.ReadAllLines(file)) {
                 int split = line.IndexOf('=');
                 if (split > 0) values[line.Substring(0, split).Trim()] = line.Substring(split + 1).Trim();
             }
-            string profile = values.ContainsKey("profile") ? values["profile"] : "medium";
-            resources = profile == "high" ? "6 核 / 8 GB" : profile == "low" ? "2 核 / 2.5 GB" : "4 核 / 4 GB";
+            string profile = values.ContainsKey("profile") ? values["profile"] : options.Preview ? "low" : "medium";
+            if (profile == "low") resources = options.Preview ? "2 核 / 4 GB" : "2 核 / 2.5 GB";
+            else resources = profile == "high" ? "6 核 / 8 GB" : "4 核 / 4 GB";
             string graphics = values.ContainsKey("graphics") ? values["graphics"] : "host";
             renderer = options.Graphics == "swiftshader" || graphics == "software" || graphics == "swangle" || graphics == "swiftshader" || graphics == "lavapipe"
                 ? "CPU · 软件渲染" : graphics == "vulkan_intel" ? "Intel · Vulkan" : graphics == "vulkan" ? "GPU · Vulkan" : "硬件加速";
@@ -404,6 +510,19 @@ namespace ArtemisOS.Frontend
                 case "1920x1080": videoSize = new Size(1920, 1080); break;
                 default: videoSize = new Size(720, 1600); break;
             }
+        }
+
+        private void ReadPreviewPreferences()
+        {
+            var preferences = PreviewSettings.Load(options.Home);
+            var area = Screen.FromHandle(Handle).WorkingArea;
+            options.PreviewDisplay = preferences.DisplayFor(area.Size, NativeDisplay.Scale(Handle));
+            videoSize = new Size(options.PreviewDisplay.Width, options.PreviewDisplay.Height);
+            resources = preferences.ResourceLabel;
+            if (options.Graphics == "swiftshader" || preferences.Graphics == "lavapipe") renderer = "CPU · 软件渲染";
+            else if (preferences.Graphics == "vulkan_intel") renderer = "Intel · Vulkan";
+            else if (preferences.Graphics == "vulkan_amd") renderer = "AMD · Vulkan";
+            else renderer = preferences.Graphics == "vulkan" ? "GPU · Vulkan" : "自动渲染";
         }
 
         protected override void OnResize(EventArgs e)
@@ -427,17 +546,35 @@ namespace ArtemisOS.Frontend
             int h = (int)(32 * scale), w = (int)(34 * scale), p = (int)(12 * scale);
             close.Bounds = new Rectangle(ClientSize.Width - p - w, p, w, h);
             minimize.Bounds = new Rectangle(close.Left - w - (int)(2 * scale), p, w, h);
-            int item = Math.Min((int)(42 * scale), (layout.Toolbar.Height - (int)(32 * scale)) / tools.Count);
-            int y = layout.Toolbar.Top + (int)(4 * scale);
-            for (int i = 0; i < tools.Count; i++) {
-                if (i == 3 || i == 7) y += (int)(8 * scale);
-                if (i == 10) y = Math.Max(y + (int)(8 * scale), layout.Toolbar.Bottom - 2 * item - (int)(6 * scale));
-                tools[i].Bounds = new Rectangle(layout.Toolbar.Left + (int)(5 * scale), y, layout.Toolbar.Width - (int)(10 * scale), item);
-                y += item;
+            if (pin != null) pin.Bounds = new Rectangle(minimize.Left - w - (int)(2 * scale), p, w, h);
+            if (options.PreviewNative) {
+                var buttons = FrontendLayout.PreviewToolBounds(layout.Toolbar, scale, tools.Count);
+                for (int i = 0; i < tools.Count; i++) tools[i].Bounds = buttons[i];
+                int width = Math.Min(layout.Video.Width, (int)(142 * scale));
+                int height = Math.Min(layout.Video.Height, (int)(40 * scale));
+                int top = Math.Min(layout.Video.Bottom - height, layout.Video.Top + layout.Video.Height / 2 + (int)(70 * scale));
+                reconnect.Bounds = new Rectangle(layout.Video.Left + (layout.Video.Width - width) / 2, top, width, height);
+            } else {
+                int item = Math.Min((int)(42 * scale), (layout.Toolbar.Height - (int)(32 * scale)) / tools.Count);
+                int y = layout.Toolbar.Top + (int)(4 * scale);
+                for (int i = 0; i < tools.Count; i++) {
+                    if (i == 3 || i == 7) y += (int)(8 * scale);
+                    if (i == 10) y = Math.Max(y + (int)(8 * scale), layout.Toolbar.Bottom - 2 * item - (int)(6 * scale));
+                    tools[i].Bounds = new Rectangle(layout.Toolbar.Left + (int)(5 * scale), y, layout.Toolbar.Width - (int)(10 * scale), item);
+                    y += item;
+                }
+                reconnect.Bounds = new Rectangle(layout.Video.Left + Math.Max(0, (layout.Video.Width - (int)(142 * scale)) / 2),
+                    layout.Video.Top + layout.Video.Height / 2 + (int)(70 * scale), (int)(142 * scale), (int)(40 * scale));
             }
-            reconnect.Bounds = new Rectangle(layout.Video.Left + Math.Max(0, (layout.Video.Width - (int)(142 * scale)) / 2),
-                layout.Video.Top + layout.Video.Height / 2 + (int)(70 * scale), (int)(142 * scale), (int)(40 * scale));
             PlaceVideo();
+            bool hasFailure = failure != null && videoWindow == IntPtr.Zero;
+            failureDetails.Visible = hasFailure;
+            if (hasFailure) {
+                failureDetails.Text = failure.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                failureDetails.Bounds = new Rectangle(layout.Video.Left + (int)(16 * scale), layout.Video.Top + (int)(58 * scale),
+                    Math.Max(1, layout.Video.Width - (int)(32 * scale)), Math.Max(1, layout.Video.Height - (int)(132 * scale)));
+                reconnect.Top = Math.Max(layout.Video.Top, layout.Video.Bottom - reconnect.Height - (int)(14 * scale));
+            }
             Invalidate();
         }
 
@@ -452,7 +589,7 @@ namespace ArtemisOS.Frontend
             loadingLogo = ResizeLogo(logo, Math.Max(1, (int)Math.Round(52 * scale)));
         }
 
-        private static Bitmap ResizeLogo(Image source, int size)
+        internal static Bitmap ResizeLogo(Image source, int size)
         {
             var result = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (Graphics graphics = Graphics.FromImage(result))
@@ -470,6 +607,10 @@ namespace ArtemisOS.Frontend
         private void FitWindowToVideo(bool initial)
         {
             var area = Screen.FromRectangle(Bounds).WorkingArea;
+            if (options.PreviewNative) {
+                FitPreviewWindow(area, initial);
+                return;
+            }
             int longest = initial || layout == null ? (int)(800 * scale) : Math.Max(layout.Video.Width, layout.Video.Height);
             Size requested = FrontendLayout.WindowForVideo(videoSize, longest, scale);
             while ((requested.Width > area.Width - 40 || requested.Height > area.Height - 40) && longest > 240 * scale) {
@@ -484,6 +625,17 @@ namespace ArtemisOS.Frontend
                 Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
                 Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
             }
+        }
+
+        private void FitPreviewWindow(Rectangle area, bool initial)
+        {
+            scale = FrontendLayout.PreviewChromeScale(area.Size, NativeDisplay.Scale(Handle));
+            int longest = initial || layout == null ? (int)(800 * scale) : Math.Max(layout.Video.Width, layout.Video.Height);
+            Size requested = FrontendLayout.PreviewWindowForVideo(videoSize, area.Size, scale, longest);
+            MinimumSize = new Size(Math.Min((int)(320 * scale), requested.Width), Math.Min((int)(430 * scale), requested.Height));
+            int x = initial ? area.Left + (area.Width - requested.Width) / 2 : Math.Max(area.Left, Math.Min(Left, area.Right - requested.Width));
+            int y = initial ? area.Top + (area.Height - requested.Height) / 2 : Math.Max(area.Top, Math.Min(Top, area.Bottom - requested.Height));
+            SetBounds(x, y, requested.Width, requested.Height);
         }
 
         private void PlaceVideo()
@@ -515,7 +667,7 @@ namespace ArtemisOS.Frontend
         protected override void WndProc(ref Message m)
         {
             const int WM_NCHITTEST = 0x84, WM_DPICHANGED = 0x2E0, WM_SIZING = 0x214, WM_DISPLAYCHANGE = 0x7E;
-            if (m.Msg == WM_SIZING && videoSize.Width > 0 && videoSize.Height > 0) {
+            if (m.Msg == WM_SIZING && !options.PreviewNative && videoSize.Width > 0 && videoSize.Height > 0) {
                 var bounds = (NativeDisplay.NativeRect)Marshal.PtrToStructure(m.LParam, typeof(NativeDisplay.NativeRect));
                 int pad = (int)Math.Round(14 * scale);
                 int chromeW = (int)Math.Round(52 * scale) + pad * 3;
@@ -536,7 +688,9 @@ namespace ArtemisOS.Frontend
             if (m.Msg == WM_DPICHANGED) {
                 scale = (m.WParam.ToInt64() & 0xffff) / 96.0;
                 var bounds = (NativeDisplay.NativeRect)Marshal.PtrToStructure(m.LParam, typeof(NativeDisplay.NativeRect));
+                if (options.PreviewNative) MinimumSize = Size.Empty;
                 SetBounds(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
+                if (options.PreviewNative) FitWindowToVideo(false);
                 UpdateLayout();
                 QueueDisplayChange();
                 m.Result = IntPtr.Zero;
@@ -596,9 +750,9 @@ namespace ArtemisOS.Frontend
             if (headerLogo != null) g.DrawImageUnscaled(headerLogo, (int)Math.Round(18*s), (int)Math.Round(15*s));
             else using (var brand = new SolidBrush(Accent)) g.FillEllipse(brand, 20*s, 18*s, 28*s, 28*s);
             using (var title = new Font("Segoe UI", 16*s, FontStyle.Bold, GraphicsUnit.Pixel))
-                TextRenderer.DrawText(g, "ArtemisOS", title, new Rectangle((int)(63*s),(int)(13*s),(int)(160*s),(int)(23*s)), Ink, TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, options.PreviewNative ? "ArtemisOS  #" + options.Instance.ToString("00") : "ArtemisOS", title, new Rectangle((int)(63*s),(int)(13*s),(int)(160*s),(int)(23*s)), Ink, TextFormatFlags.NoPadding);
             using (var subtitle = new Font("Segoe UI", 10*s, FontStyle.Regular, GraphicsUnit.Pixel))
-                TextRenderer.DrawText(g, "ANDROID 15   /   v" + version, subtitle, new Rectangle((int)(64*s),(int)(38*s),(int)(230*s),(int)(17*s)), Muted, TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, (options.Preview ? "ANDROID 17   /   v" : "ANDROID 15   /   v") + version, subtitle, new Rectangle((int)(64*s),(int)(38*s),(int)(230*s),(int)(17*s)), Muted, TextFormatFlags.NoPadding);
             using (var path = Rounded(layout.Toolbar, (int)(14*s))) {
                 using (var brush = new SolidBrush(Rail)) g.FillPath(brush,path);
                 using (var pen = new Pen(Border)) g.DrawPath(pen,path);
@@ -620,11 +774,18 @@ namespace ArtemisOS.Frontend
         {
             var r = layout.Video;
             int cy = r.Top+r.Height/2;
+            if (failure != null) {
+                using (var font = new Font("Microsoft YaHei UI", 14*s, FontStyle.Regular, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, session != null && session.BackendStartupFailed ? status : "画面暂不可用", font,
+                        new Rectangle(r.Left, r.Top+(int)(16*s), r.Width, (int)(30*s)), Ink,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
+                return;
+            }
             if (loadingLogo != null) {
                 g.DrawImageUnscaled(loadingLogo,r.Left+(r.Width-loadingLogo.Width)/2,cy-(int)(94*s));
             }
             using(var font = new Font("Microsoft YaHei UI",14*s,FontStyle.Regular,GraphicsUnit.Pixel))
-                TextRenderer.DrawText(g,failure == null ? status : "画面暂不可用",font,new Rectangle(r.Left,cy-(int)(25*s),r.Width,(int)(28*s)),Ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g,failure == null || (session != null && session.BackendStartupFailed) ? status : "画面暂不可用",font,new Rectangle(r.Left,cy-(int)(25*s),r.Width,(int)(28*s)),Ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
             using(var font = new Font("Microsoft YaHei UI",10*s,FontStyle.Regular,GraphicsUnit.Pixel))
                 TextRenderer.DrawText(g,failure ?? detail,font,new Rectangle(r.Left+(int)(16*s),cy+(int)(12*s),Math.Max(1,r.Width-(int)(32*s)),(int)(55*s)),Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding);
         }
@@ -665,6 +826,7 @@ namespace ArtemisOS.Frontend
         private sealed class ToolButton : Button
         {
             public readonly string Kind;
+            public bool IsToggled { get; set; }
             private bool hovered, pressed;
             public ToolButton(string kind)
             {
@@ -682,13 +844,13 @@ namespace ArtemisOS.Frontend
             protected override void OnPaint(PaintEventArgs e)
             {
                 var g=e.Graphics;
-                g.Clear(Kind=="minimize"||Kind=="close" ? Surface : Kind=="reconnect" ? Color.FromArgb(8,12,18) : Rail);
+                g.Clear(Kind=="pin"||Kind=="minimize"||Kind=="close" ? Surface : Kind=="reconnect" ? Color.FromArgb(8,12,18) : Rail);
                 g.SmoothingMode=SmoothingMode.AntiAlias;
-                if((hovered||Kind=="reconnect")&&Enabled) {
+                if((hovered||IsToggled||Kind=="reconnect")&&Enabled) {
                     using(var path=Rounded(new Rectangle(1,1,Width-3,Height-3),8))
-                    using(var brush=new SolidBrush(Kind=="close"&&hovered?Color.FromArgb(150,55,67):pressed?Color.FromArgb(48,72,104):Color.FromArgb(39,54,76))) g.FillPath(brush,path);
+                    using(var brush=new SolidBrush(Kind=="close"&&hovered?Color.FromArgb(150,55,67):pressed||IsToggled?Color.FromArgb(48,72,104):Color.FromArgb(39,54,76))) g.FillPath(brush,path);
                 }
-                Color color=!Enabled?Color.FromArgb(70,83,101):hovered?Accent:Color.FromArgb(179,194,214);
+                Color color=!Enabled?Color.FromArgb(70,83,101):hovered||IsToggled?Accent:Color.FromArgb(179,194,214);
                 if(Focused&&ShowFocusCues&&TabStop) ControlPaint.DrawFocusRectangle(g,new Rectangle(3,3,Width-6,Height-6),Muted,Rail);
                 if(Kind=="reconnect") {
                     using(var font=new Font("Microsoft YaHei UI",9)) TextRenderer.DrawText(g,Text,font,ClientRectangle,Ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
@@ -715,6 +877,10 @@ namespace ArtemisOS.Frontend
                         case "import":g.DrawLines(pen,new[]{new Point(3,18),new Point(3,5),new Point(9,5),new Point(11,8),new Point(21,8),new Point(21,18),new Point(3,18)});g.DrawLine(pen,12,11,12,16);g.DrawLine(pen,9,13.5f,15,13.5f);break;
                         case "settings":g.DrawEllipse(pen,5,5,14,14);g.DrawEllipse(pen,9,9,6,6);for(int i=0;i<8;i++){double a=i*Math.PI/4;g.DrawLine(pen,12+(float)Math.Cos(a)*7,12+(float)Math.Sin(a)*7,12+(float)Math.Cos(a)*10,12+(float)Math.Sin(a)*10);}break;
                         case "more":using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,5+i*6,11,2.5f,2.5f);break;
+                        case "pin":
+                            g.DrawPolygon(pen,new[]{new Point(7,4),new Point(17,4),new Point(15,6),new Point(15,10),
+                                new Point(18,14),new Point(6,14),new Point(9,10),new Point(9,6)});
+                            g.DrawLine(pen,12,14,12,21);break;
                         case "minimize":g.DrawLine(pen,7,13,17,13);break;
                         case "close":g.DrawLine(pen,7,7,17,17);g.DrawLine(pen,17,7,7,17);break;
                     }

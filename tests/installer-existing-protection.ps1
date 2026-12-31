@@ -20,6 +20,7 @@ $output = Join-Path $fixture 'out'
 [void][IO.Directory]::CreateDirectory($output)
 $source = [IO.File]::ReadAllText((Join-Path $project 'installer.iss'), [Text.Encoding]::UTF8)
 $source = $source.Replace('#include "tools\InstallerOtaConfig.iss"', [IO.File]::ReadAllText((Join-Path $project 'tools\InstallerOtaConfig.iss')))
+$source = $source.Replace('#include "tools\InstallerUpgrade.iss"', [IO.File]::ReadAllText((Join-Path $project 'tools\InstallerUpgrade.iss')))
 # Never show production message boxes from an expected-failure test fixture.
 $source = [regex]::Replace($source, '(?<!Suppressible)MsgBox\(([^\r\n]*?), (mbError|mbCriticalError), MB_OK\)', 'SuppressibleMsgBox($1, $2, MB_OK, IDOK)')
 $parts = [regex]::Match($source, '(?s)\A(?<header>.*?)\r?\n\[Setup\].*?\r?\n\[Code\]\r?\n(?<code>.*)\z')
@@ -103,7 +104,7 @@ foreach ($case in @('new','empty')) {
     Assert (Test-Path -LiteralPath (Join-Path $target 'payload.txt')) "${case}: fixture payload is installed"
     Assert ([IO.File]::ReadAllText((Join-Path $target 'version.ini')).Contains('Version=0.3.6')) "${case}: selected version file is installed"
     $preferences = [IO.File]::ReadAllText((Join-Path $target 'data\preferences.ini'))
-    Assert ($preferences -match '(?m)^graphics=host\r?$') "${case}: fresh setup retains the hardware-first default"
+    Assert ($preferences -match '(?m)^graphics=auto\r?$') "${case}: fresh setup uses automatic graphics selection"
 }
 
 foreach ($case in @('unrelated','collision','hidden')) {
@@ -155,9 +156,9 @@ $preseedIss = Join-Path $fixture 'preseed-fixture.iss'
 Assert ($LASTEXITCODE -eq 0) 'installer preference-preservation fixture compiles'
 $priorPreference = [Environment]::GetEnvironmentVariable('ARTEMIS_FIXTURE_PREFERENCE', 'Process')
 try {
-    foreach ($renderer in @('auto','host','software','swiftshader','swangle','lavapipe','missing')) {
+    foreach ($renderer in @('auto','host','software','swiftshader','swangle','lavapipe','vulkan','vulkan_intel','vulkan_amd','missing')) {
         $env:ARTEMIS_FIXTURE_PREFERENCE = if ($renderer -eq 'missing') { 'profile=medium' } else { "graphics=$renderer" }
-        $expected = if ($renderer -eq 'missing') { 'host' } else { $renderer }
+        $expected = if ($renderer -eq 'missing') { 'auto' } else { $renderer }
         $target = Join-Path $fixture ('preferences-' + $renderer)
         $status = Invoke-Fixture $target ('preferences-' + $renderer)
         Assert ($status -eq 0) "${renderer}: preseeded fixture installs successfully"

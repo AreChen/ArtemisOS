@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$SourceEmulator,
-    [Parameter(Mandatory = $true)][string]$Output
+    [Parameter(Mandatory = $true)][string]$Output,
+    [ValidateSet('37.3.9', '37.3.10')][string]$RuntimeVersion = '37.3.10'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,11 +42,12 @@ if ([IO.Path]::GetPathRoot($source) -ne [IO.Path]::GetPathRoot($destination)) {
 }
 $propertiesPath = Join-Path $source 'source.properties'
 $properties = if (Test-Path -LiteralPath $propertiesPath -PathType Leaf) { [IO.File]::ReadAllText($propertiesPath) } else { '' }
-if ([regex]::Matches($properties, '(?m)^Pkg\.Revision=37\.3\.9\s*$').Count -ne 1 -or
-    [regex]::Matches($properties, '(?m)^Pkg\.BuildId=16863232\s*$').Count -ne 1 -or
+$runtimeBuild = @{ '37.3.9' = '16863232'; '37.3.10' = '16970787' }[$RuntimeVersion]
+if ($properties -cnotmatch ('(?m)^Pkg\.Revision=' + [regex]::Escape($RuntimeVersion) + '\r?$') -or
+    $properties -cnotmatch ('(?m)^Pkg\.BuildId=' + $runtimeBuild + '\r?$') -or
     [regex]::Matches($properties, '(?m)^Pkg\.Revision=').Count -ne 1 -or
     [regex]::Matches($properties, '(?m)^Pkg\.BuildId=').Count -ne 1) {
-    throw 'This adapter requires official Android Emulator 37.3.9, build 16863232.'
+    throw "This adapter requires official Android Emulator $RuntimeVersion, build $runtimeBuild."
 }
 foreach ($generated in @('modern-vulkan.json', 'ARTEMIS-GRAPHICS-NOTICE.txt')) {
     if (Test-Path -LiteralPath (Join-Path $source $generated)) { throw 'Use an unmodified official runtime as the source, not an adapted output.' }
@@ -103,8 +105,8 @@ $manifestFiles = @(
 )
 $manifest = [ordered]@{
     schemaVersion = 1
-    runtimeVersion = '37.3.9'
-    runtimeBuild = '16863232'
+    runtimeVersion = $RuntimeVersion
+    runtimeBuild = $runtimeBuild
     provider = 'angle-swiftshader-vulkan'
     angleVersion = $angleVersion
     glesProvider = 'lib64/gles_swiftshader'
@@ -113,10 +115,10 @@ $manifest = [ordered]@{
 }
 $utf8 = New-Object Text.UTF8Encoding($false)
 [IO.File]::WriteAllText((Join-Path $destination 'modern-vulkan.json'), ($manifest | ConvertTo-Json -Depth 6), $utf8)
-$notice = @'
+$notice = @"
 ArtemisOS modern Vulkan software graphics adapter
 
-Base runtime: official Android Emulator 37.3.9, build 16863232 for Windows x64.
+Base runtime: official Android Emulator $RuntimeVersion, build $runtimeBuild for Windows x64.
 The QEMU and emulator executables are unmodified. All provider DLLs and ICD
 metadata are byte-for-byte copies of this package's official gles_angle files.
 Their existing third-party licenses and notices continue to apply.
@@ -137,7 +139,7 @@ modern-vulkan.json records all eight exact provider mappings and SHA-256 hashes.
 Unchanged runtime files are hard links to the source; treat both trees as
 immutable build inputs. Use a separate copy for execution or modification.
 The six non-x86_64 QEMU executables remain for Prepare-SlimSdk.ps1 to exclude.
-'@
+"@
 [IO.File]::WriteAllText((Join-Path $destination 'ARTEMIS-GRAPHICS-NOTICE.txt'), $notice, $utf8)
 Write-Host "Prepared modern Vulkan runtime in $destination ($linked unchanged hard links, $($manifestFiles.Count) independent provider copies)."
 Write-Host 'Keep source and output immutable during packaging; this tool does not validate runtime stability.'

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gallery_background">#F7F9F7</color>
+    <color name="gallery_panel">#FFFFFF</color>
+    <color name="gallery_well">#E9EFEB</color>
+    <color name="gallery_border">#D3DED7</color>
+    <color name="gallery_text">#17231D</color>
+    <color name="gallery_muted">#495C51</color>
+    <color name="gallery_accent">#195840</color>
+    <color name="gallery_on_accent">#FFFFFF</color>
+    <color name="gallery_focus">#287553</color>
+    <color name="gallery_ripple">#26195840</color>
+    <bool name="gallery_light_bars">true</bool>
+</resources>

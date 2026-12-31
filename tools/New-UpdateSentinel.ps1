@@ -10,7 +10,8 @@ It does not inspect an old release, create an update manifest, or copy objects.
 param(
     [Parameter(Mandatory = $true)][string]$TargetRoot,
     [Parameter(Mandatory = $true)][string]$Repository,
-    [string]$KeyDirectory = (Join-Path $env:LOCALAPPDATA 'ArtemisOS-Dev\signing')
+    [string]$KeyDirectory = (Join-Path $env:LOCALAPPDATA 'ArtemisOS-Dev\release-signing-2026'),
+    [ValidateSet('ArtemisOS-15','ArtemisOS-20-Preview')][string]$Product = 'ArtemisOS-15'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,10 @@ $TargetRoot = [IO.Path]::GetFullPath($TargetRoot)
 $Repository = [IO.Path]::GetFullPath($Repository)
 $KeyDirectory = [IO.Path]::GetFullPath($KeyDirectory)
 $version = Get-UpdateVersion $TargetRoot
+if ($Product -eq 'ArtemisOS-20-Preview' -and
+    [IO.File]::ReadAllLines((Join-Path $TargetRoot 'version.ini')) -cnotcontains '[ArtemisOS-20-Preview]') {
+    throw 'Preview no-update markers require a preview build.'
+}
 $keyPath = Join-Path $KeyDirectory 'ota-private.dpapi'
 $publicPath = Join-Path $TargetRoot 'update\trusted-key.xml'
 if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf) -or
@@ -28,7 +33,7 @@ if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf) -or
     throw 'The signing key or target trusted public key is missing.'
 }
 
-$sentinel = [ordered]@{ schema=1; product='ArtemisOS-15'; from=$version; to=$version; notes=''; files=@() }
+$sentinel = [ordered]@{ schema=1; product=$Product; from=$version; to=$version; notes=''; files=@() }
 $bytes = [Text.Encoding]::UTF8.GetBytes(($sentinel | ConvertTo-Json -Depth 8))
 $protected = [IO.File]::ReadAllBytes($keyPath)
 $private = [Security.Cryptography.ProtectedData]::Unprotect($protected, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)

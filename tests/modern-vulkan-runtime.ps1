@@ -1,10 +1,14 @@
-param([string]$SourceEmulator = (Join-Path $PSScriptRoot '..\stage\sdk\emulator'))
+param(
+    [string]$SourceEmulator = (Join-Path $PSScriptRoot '..\build\release-1.2.0\candidate\official\emulator'),
+    [ValidateSet('37.3.9', '37.3.10')][string]$RuntimeVersion = '37.3.10'
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath.TrimEnd('\')
 $builder = Join-Path $project 'tools\Prepare-ModernVulkanRuntime.ps1'
+$runtimeBuild = @{ '37.3.9' = '16863232'; '37.3.10' = '16970787' }[$RuntimeVersion]
 $source = (Resolve-Path -LiteralPath $SourceEmulator).ProviderPath.TrimEnd('\')
 $parent = Join-Path $project 'build\modern-vulkan-runtime-tests'
 [void][IO.Directory]::CreateDirectory($parent)
@@ -19,7 +23,7 @@ function Hash([string]$Path) {
 }
 function Assert-Rejected([string]$InputRoot, [string]$Destination, [string]$ExpectedMessage) {
     $rejected = $false
-    try { & $builder -SourceEmulator $InputRoot -Output $Destination | Out-Null }
+    try { & $builder -SourceEmulator $InputRoot -Output $Destination -RuntimeVersion $RuntimeVersion | Out-Null }
     catch {
         $rejected = $true
         Assert ($_.Exception.Message -match $ExpectedMessage) ("Wrong rejection: " + $_.Exception.Message)
@@ -35,11 +39,11 @@ try {
     $before = @{}
     foreach ($relative in $oldPaths) { $before[$relative] = Hash (Join-Path $source $relative) }
     $output = Join-Path $fixture 'runtime'
-    & $builder -SourceEmulator $source -Output $output
+    & $builder -SourceEmulator $source -Output $output -RuntimeVersion $RuntimeVersion
 
     $metadata = Get-Content -LiteralPath (Join-Path $output 'modern-vulkan.json') -Raw | ConvertFrom-Json
-    Assert ($metadata.schemaVersion -eq 1 -and $metadata.runtimeVersion -ceq '37.3.9' -and
-        $metadata.runtimeBuild -ceq '16863232' -and $metadata.provider -ceq 'angle-swiftshader-vulkan') 'Invalid runtime identity.'
+    Assert ($metadata.schemaVersion -eq 1 -and $metadata.runtimeVersion -ceq $RuntimeVersion -and
+        $metadata.runtimeBuild -ceq $runtimeBuild -and $metadata.provider -ceq 'angle-swiftshader-vulkan') 'Invalid runtime identity.'
     $angleVersion = (Get-Item -LiteralPath (Join-Path $source 'lib64\gles_angle\libGLESv2.dll')).VersionInfo.FileVersion
     Assert ($metadata.angleVersion -ceq $angleVersion) 'ANGLE version did not come from the source DLL.'
     Assert ($metadata.glesProvider -ceq 'lib64/gles_swiftshader' -and
@@ -87,7 +91,7 @@ try {
     [void][IO.Directory]::CreateDirectory($wrong)
     [IO.File]::WriteAllText((Join-Path $wrong 'source.properties'), "Pkg.Revision=37.3.6`nPkg.BuildId=16696583`n", [Text.Encoding]::ASCII)
     $wrongOutput = Join-Path $fixture 'wrong-version-output'
-    Assert-Rejected $wrong $wrongOutput '37\.3\.9.*16863232'
+    Assert-Rejected $wrong $wrongOutput ([regex]::Escape($RuntimeVersion) + '.*' + $runtimeBuild)
     Assert (-not (Test-Path -LiteralPath $wrongOutput)) 'Unsupported version wrote an output directory.'
     Write-Host 'PASS: modern Vulkan provider mappings, immutable official input, manifest, and output guards.'
 } finally {

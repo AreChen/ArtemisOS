@@ -1,6 +1,6 @@
 ﻿#define AppName "ArtemisOS 15"
 #ifdef OpenListServerFile
-  #error OpenListServerFile is retired. Use the checked-in stage/update/server.txt default.
+  #error OpenListServerFile is retired. Use the local stage/update/server.txt default.
 #endif
 #ifndef VersionSource
   #define VersionSource AddBackslash(SourcePath) + "stage\version.ini"
@@ -44,6 +44,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=ArtemisOS
 DefaultDirName={code:SelectedInstallDirectory}
+UsePreviousAppDir=no
 UninstallLogMode=append
 DefaultGroupName={#ReleaseShortcutName}
 UsePreviousGroup=no
@@ -109,7 +110,7 @@ Source: "stage\configure.vbs"; DestDir: "{app}"; Flags: ignoreversion; Check: Ne
 Source: "stage\ArtemisOS15.ico"; DestDir: "{app}"; Flags: ignoreversion; Check: NeedsManagedFile
 Source: "stage\start-auto.vbs"; DestDir: "{app}"; Flags: ignoreversion; Check: NeedsManagedFile
 Source: "stage\start-software.vbs"; DestDir: "{app}"; Flags: ignoreversion; Check: NeedsManagedFile
-Source: "stage\update\*"; DestDir: "{app}\update"; Excludes: "test-marker.txt,server.txt"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: NeedsManagedFile
+Source: "stage\update\*"; DestDir: "{app}\update"; Excludes: "test-marker.txt,server.txt,ArtemisGallery.apk"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: NeedsManagedFile
 Source: "stage\update\server.txt"; DestDir: "{app}\update"; Flags: onlyifdoesntexist; Check: NeedsDefaultServer
 Source: "stage\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion; Check: NeedsManagedFile
 Source: "stage\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion; Check: NeedsManagedFile
@@ -294,7 +295,7 @@ begin
   Cleanup := '1';
   VideoCompat := '1';
   Carrier := 'mobile';
-  Graphics := 'host';
+  Graphics := 'auto';
   Resolution := '720p';
   Preferences := ExpandConstant('{app}\data\preferences.ini');
   if LoadStringsFromFile(Preferences, Lines) then
@@ -312,6 +313,7 @@ begin
       if Lines[I] = 'graphics=lavapipe' then Graphics := 'lavapipe';
       if Lines[I] = 'graphics=vulkan' then Graphics := 'vulkan';
       if Lines[I] = 'graphics=vulkan_intel' then Graphics := 'vulkan_intel';
+      if Lines[I] = 'graphics=vulkan_amd' then Graphics := 'vulkan_amd';
       if Lines[I] = 'resolution=900p' then Resolution := '900p';
       if Lines[I] = 'resolution=1080p' then Resolution := '1080p';
       if WizardSilent and (Lines[I] = 'profile=medium') then Profile := 'medium';
@@ -409,6 +411,23 @@ begin
   Result := True;
 end;
 
+function SelectedInstallDirectory(Param: String): String;
+var DefaultPath, Candidate: String; I: Integer;
+begin
+  if UpgradeRoot <> '' then begin Result := UpgradeRoot; Exit; end;
+  DefaultPath := ExpandConstant('{localappdata}\{#ReleaseDefaultDirName}');
+  Result := DefaultPath;
+  if (ReleaseRegistration.State = ursAbsent) and (LegacyRegistration.State = ursAbsent) then Exit;
+  if PreservesOldInstallDirectory(DefaultPath) and SafeFreshInstallPath(DefaultPath) then Exit;
+  for I := 1 to 100 do begin
+    Candidate := DefaultPath + '-New';
+    if I > 1 then Candidate := Candidate + '-' + IntToStr(I);
+    if PreservesOldInstallDirectory(Candidate) and SafeFreshInstallPath(Candidate) then begin
+      Result := Candidate; Exit;
+    end;
+  end;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -420,7 +439,8 @@ begin
     MsgBox('安装路径不能包含中文或其他非英文字符。请选择只包含英文字母、数字和空格的路径。', mbError, MB_OK);
     Result := False;
   end
-  else if (UpgradeRoot = '') and (CurPageID = wpSelectDir) and ContainsExistingAndroidInstall(WizardDirValue) then
+  else if (UpgradeRoot = '') and (CurPageID = wpSelectDir) and
+    (not PreservesOldInstallDirectory(WizardDirValue) or ContainsExistingAndroidInstall(WizardDirValue)) then
   begin
     MsgBox(ExistingInstallMessage, mbError, MB_OK);
     Result := False;
@@ -440,14 +460,20 @@ begin
     except Result := GetExceptionMessage; Log('升级被阻止：' + Result); end;
     Exit;
   end;
-  { A registration created since InitializeSetup must not become a fresh install. }
-  if RegKeyExists(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
-    SelectedInstallIdentity('') + '_is1') then begin
-    Result := '安装状态已改变，请关闭并重新运行安装包以识别原目录。'; Exit;
+  { Keep the state identified by InitializeSetup, including registrations
+    whose old program files were already removed before setup started. }
+  try
+    RequireUnchangedFreshRegistration(ReleaseRegistration);
+    RequireUnchangedFreshRegistration(LegacyRegistration);
+  except
+    Result := GetExceptionMessage;
+    Log('安装被阻止：' + Result);
+    Exit;
   end;
   if not CompatibleInstallPath(ExpandConstant('{app}')) then
     Result := '安装路径不能包含中文或其他非英文字符。请选择英文路径后重试。';
-  if (Result = '') and ContainsExistingAndroidInstall(ExpandConstant('{app}')) then
+  if (Result = '') and (not PreservesOldInstallDirectory(ExpandConstant('{app}')) or
+    ContainsExistingAndroidInstall(ExpandConstant('{app}'))) then
   begin
     Result := ExistingInstallMessage;
     Log('安装被阻止：' + Result);

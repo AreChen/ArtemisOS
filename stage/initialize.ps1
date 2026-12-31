@@ -294,6 +294,22 @@ function Invoke-InitializationStep([scriptblock]$Step) {
     }
 }
 
+function Initialize-Gallery {
+    $apk = Join-Path $PSScriptRoot 'update\frontend\guest\Gallery.apk'
+    if (!(Test-Path -LiteralPath $apk -PathType Leaf)) { $apk = Join-Path $PSScriptRoot 'update\ArtemisGallery.apk' }
+    if (!(Test-Path -LiteralPath $apk -PathType Leaf)) { return }
+    $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
+    $state = Read-ArtemisKeyValues $script:ArtemisStatePath
+    if ($state['gallery_apk'] -eq $hash) {
+        $installed = Invoke-Device @('shell', 'pm', 'list', 'packages', '--user', '0', 'com.artemisos.gallery')
+        if ($installed -match '(?m)^package:com\.artemisos\.gallery\s*$') { return }
+    }
+    $result = Invoke-Device @('install', '--no-streaming', '-r', '--user', '0', $apk)
+    if ($result -notmatch '(?m)^Success\s*$') { throw "相册安装未成功：$result" }
+    Set-ArtemisState 'gallery_apk' $hash
+    Write-InitializeLog '已预装 Artemis 相册。'
+}
+
 $actualRenderer = ''
 try {
     if ($SessionId) {
@@ -356,6 +372,8 @@ try {
             catch { Write-InitializeLog ('桌面旋转初始化已跳过，下次启动重试：' + $_.Exception.Message) }
         }
     }
+    try { Initialize-Gallery }
+    catch { Write-InitializeLog ('相册安装未完成，下次启动将重试：' + $_.Exception.Message) }
     if ($SessionId) {
         if (-not $actualRenderer) {
             $surfaceReport = Invoke-Device @('shell', 'dumpsys', 'SurfaceFlinger')

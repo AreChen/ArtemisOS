@@ -29,9 +29,9 @@ try {
         @{ Name='software-choice'; Text="graphics=swiftshader`n"; Expected='swiftshader'; Bom=$false },
         @{ Name='swangle-choice'; Text="graphics=swangle`n"; Expected='swangle'; Bom=$false },
         @{ Name='duplicates'; Text="graphics=lavapipe`ngraphics=host`n"; Expected='host'; Bom=$false },
-        @{ Name='missing'; Text="profile=medium`ncustom=保留"; Expected='host'; Bom=$false },
-        @{ Name='invalid'; Text="graphics=invalid`n"; Expected='host'; Bom=$false },
-        @{ Name='empty'; Text=''; Expected='host'; Bom=$false }
+        @{ Name='missing'; Text="profile=medium`ncustom=保留"; Expected='auto'; Bom=$false },
+        @{ Name='invalid'; Text="graphics=invalid`n"; Expected='auto'; Bom=$false },
+        @{ Name='empty'; Text=''; Expected='auto'; Bom=$false }
     )
     foreach ($case in $cases) {
         $root = New-Fixture $case.Name
@@ -52,12 +52,14 @@ try {
 
     $root = New-Fixture 'fresh'
     . (Join-Path $root 'settings.ps1')
-    Assert ((Get-ArtemisPreferences).Graphics -ceq 'host') 'Fresh installation did not default to hardware rendering'
+    Assert ((Get-ArtemisPreferences).Graphics -ceq 'auto') 'Fresh installation did not default to automatic graphics selection'
     Write-ArtemisPreferences 'low' '1' '1'
-    Assert ((Get-ArtemisPreferences).Graphics -ceq 'host') 'Preference writer did not default to hardware rendering'
+    Assert ((Get-ArtemisPreferences).Graphics -ceq 'auto') 'Preference writer did not default to automatic graphics selection'
     foreach ($renderer in @('auto', 'host', 'software', 'swiftshader', 'swangle', 'lavapipe')) {
         Write-ArtemisPreferences 'high' '1' '1' 'mobile' $renderer '720p'
         Assert ((Get-ArtemisPreferences).Graphics -ceq $renderer) "Explicit renderer did not persist: $renderer"
+        Write-ArtemisPreferences 'low' '1' '1'
+        Assert ((Get-ArtemisPreferences).Graphics -ceq $renderer) "Omitted renderer overwrote explicit preference: $renderer"
     }
     Write-Host 'Hardware defaults and existing renderer preferences passed.'
 } finally {

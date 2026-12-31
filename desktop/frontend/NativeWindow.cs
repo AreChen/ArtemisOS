@@ -16,6 +16,8 @@ namespace ArtemisOS.Frontend
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+        [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetParent(IntPtr hwnd, IntPtr parent);
+        [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)] private static extern IntPtr SetWindowLongPtr64(IntPtr hwnd, int index, IntPtr value);
         [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)] private static extern int SetWindowLong32(IntPtr hwnd, int index, int value);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr hwnd, int index);
@@ -23,6 +25,17 @@ namespace ArtemisOS.Frontend
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+        [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+        internal static void RestoreAndActivate(IntPtr hwnd)
+        {
+            if (IsIconic(hwnd)) ShowWindowAsync(hwnd,9);
+            SetForegroundWindow(hwnd);
+        }
+        internal static void HideEmbedded(IntPtr viewer,int pid)
+        {
+            if (IsViewer(viewer,pid)) ShowWindowAsync(viewer,0);
+        }
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int length);
@@ -116,6 +129,32 @@ namespace ArtemisOS.Frontend
             if (!IsWindow(viewer)) return;
             SetWindowPos(viewer, IntPtr.Zero, bounds.X, bounds.Y,
                 bounds.Width, bounds.Height, 0x0010 | 0x0004 | 0x0040); // no activation / no z-order / show
+        }
+
+        internal static bool IsViewer(IntPtr window, int pid)
+        {
+            uint actual;
+            return window != IntPtr.Zero && GetWindowThreadProcessId(window, out actual) != 0 && actual == pid;
+        }
+
+        // Only freshly started, borderless scrcpy surfaces are embedded. Never reparent a
+        // standalone ShellForm, QEMU window or an existing user's display.
+        internal static void Embed(IntPtr viewer, int pid, IntPtr parent)
+        {
+            if (!IsViewer(viewer, pid) || !IsWindow(parent))
+                throw new InvalidOperationException("显示进程已退出。");
+            long style = GetWindowLongPtr64(viewer, -16).ToInt64();
+            style = (style & 0x7F30FFFFL) | 0x44000000L; // WS_CHILD | WS_CLIPSIBLINGS, no popup/frame
+            SetWindowLongPtr64(viewer, -16, new IntPtr(style));
+            SetParent(viewer, parent);
+            if (GetParent(viewer) != parent) throw new Win32Exception("画面嵌入失败，请重新连接。");
+        }
+
+        internal static void FitEmbedded(IntPtr viewer, int pid, IntPtr parent, Size size)
+        {
+            if (!IsViewer(viewer, pid) || GetParent(viewer) != parent) return;
+            SetWindowPos(viewer, IntPtr.Zero, 0, 0, Math.Max(1, size.Width), Math.Max(1, size.Height),
+                0x0010 | 0x0004 | 0x0040 | 0x4000); // show, no focus, asynchronous across threads
         }
 
         public static void StyleShell(IntPtr hwnd)

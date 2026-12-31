@@ -104,7 +104,7 @@ $manifest = [ordered]@{
     sourceBundle=[ordered]@{
         file='dist/ArtemisOS15-Display-Sources-1.0.6.zip'
         relativePublicPath='sources/ArtemisOS15-Display-Sources-1.0.6.zip'
-        url='https://cloudx.playones.com/sd/YCsIY2UB/sources/ArtemisOS15-Display-Sources-1.0.6.zip?d'
+        url='sources/ArtemisOS15-Display-Sources-1.0.6.zip'
         size=(Get-Item -LiteralPath $zipPath).Length; sha256=(Hash $zipPath)
         publicAvailabilityVerified=$false
     }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="GalleryTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/gallery_background</item>
+        <item name="android:colorAccent">@color/gallery_accent</item>
+        <item name="android:textColorPrimary">@color/gallery_text</item>
+        <item name="android:textColorSecondary">@color/gallery_muted</item>
+        <item name="android:windowLightStatusBar">@bool/gallery_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/gallery_light_bars</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

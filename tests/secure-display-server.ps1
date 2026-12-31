@@ -26,6 +26,13 @@ Assert ($entry.Contains('if (parent > 1 && Os.getppid() != parent)')) 'Parent ex
 Assert ($capture.Contains('ArtemisDisplayPolicy.requireRoot')) 'Secure mirror fails explicitly without root.'
 Assert ($manager.Contains('ArtemisDisplayPolicy.mirrorFlags()')) 'The normal DisplayManager path must request a secure mirror.'
 Assert ($capture.Contains('SurfaceControl.createDisplay("scrcpy", true)')) 'Fallback cannot silently become an insecure display.'
+if ((Split-Path -Leaf $SourceRoot) -eq 'scrcpy-5.2') {
+ $gate=$entry.IndexOf('ro.boot.artemis_test_console')
+ Assert ($gate -gt 0 -and $gate -lt $entry.IndexOf('ArtemisDisplayPolicy.mustRelaunch')) 'Require the local test console marker before bootstrap.'
+ foreach ($rule in 'Build.VERSION.SDK_INT != 37','Build.TYPE','Build.ID','Build.HARDWARE','Build.MODEL','Build.DEVICE','options.getDisplayId() != 0','options.getClipboardAutosync()','options.getAudio()','options.getNewDisplay() != null','options.getVideoSource() != VideoSource.DISPLAY','!options.getControl()') {
+   Assert ($entry.Contains($rule)) ("Android 17 display scope: "+$rule)
+ }
+}
 if(-not $SkipJava){
  $classes=Join-Path $project 'build/secure-display-server/policy-tests'
  [void][IO.Directory]::CreateDirectory($classes)

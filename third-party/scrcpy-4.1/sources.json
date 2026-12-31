@@ -11,7 +11,7 @@
   "sourceBundle": {
     "file": "dist/ArtemisOS15-Display-Sources-1.0.6.zip",
     "relativePublicPath": "sources/ArtemisOS15-Display-Sources-1.0.6.zip",
-    "url": "https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/sources/ArtemisOS15-Display-Sources-1.0.6.zip",
+    "url": "sources/ArtemisOS15-Display-Sources-1.0.6.zip",
     "size": 32253040,
     "sha256": "5f323434aad8d3343485f8cc587cf39cfff472ea6a1e87ccfcd03b3205875ca8",
     "publicAvailabilityVerified": true

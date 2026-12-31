@@ -4,7 +4,7 @@ param([string]$Output = 'build\ota-direct-live-result.json', [ValidateSet('1.0.6
 $ErrorActionPreference='Stop'
 $project=Split-Path -Parent $PSScriptRoot
 . (Join-Path $project 'stage\update\core.ps1')
-$base=[uri]'https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/'
+$base=Get-UpdateBaseUri (Join-Path $project 'stage')
 $work=Join-Path $project ('build\ota-direct-live-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory((Join-Path $work 'update'))
 Copy-Item -LiteralPath (Join-Path $project 'stage\update\trusted-key.xml') -Destination (Join-Path $work 'update\trusted-key.xml')

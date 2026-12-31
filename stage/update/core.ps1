@@ -33,6 +33,13 @@ function Get-UpdateMutexName([string]$Root) {
     } finally { $sha.Dispose() }
 }
 
+function Get-PreviewUpdateConsolePort([string]$Serial) {
+    if ($Serial -cnotmatch '\Aemulator-([0-9]{4})\z') { throw 'Android 17 更新设备编号无效。' }
+    $port = [int]$Matches[1]
+    if ($port -lt 5584 -or $port -gt 6498 -or ($port % 2) -ne 0) { throw 'Android 17 更新端口无效。' }
+    return $port
+}
+
 # Process metadata must be sufficient to distinguish this installation and
 # its port before ADB is allowed to stop anything. Query failures stay fatal.
 function Get-VerifiedUpdateEmulator([object[]]$Processes, [string]$Sdk, [string]$Serial, [int]$LauncherPid = 0) {
@@ -153,14 +160,33 @@ function Open-UpdateResponse([Uri]$Uri, [long]$RangeEnd = -1) {
             $cause = $_.Exception
             while ($cause -isnot [Net.WebException] -and $cause.InnerException) { $cause = $cause.InnerException }
             $httpStatus = 0
+            $missingManifest = $false
             if ($cause.Response) {
-                $httpStatus = [int]$cause.Response.StatusCode
-                $cause.Response.Dispose()
+                try {
+                    $httpStatus = [int]$cause.Response.StatusCode
+                    # OpenList's direct-download route reports a missing object as an HTML HTTP 500.
+                    if ($httpStatus -eq 500 -and $redirects -eq 0 -and
+                        $Uri.AbsolutePath -match '^/d/.+/manifests/(?:preview20-)?\d+\.\d+\.\d+\.(?:json|sig)$' -and
+                        $cause.Response.ContentType -match '^(?i:text/html)(?:\s*;|\s*$)') {
+                        $stream = $cause.Response.GetResponseStream()
+                        if ($stream) {
+                            $reader = New-Object IO.StreamReader($stream)
+                            try {
+                                $buffer = New-Object char[] 4096
+                                $count = $reader.ReadBlock($buffer, 0, $buffer.Length)
+                                $body = [string]::new($buffer, 0, $count)
+                                $missingManifest = $body.IndexOf('failed link: failed to get file: object not found', [StringComparison]::OrdinalIgnoreCase) -ge 0
+                            } catch [IO.IOException] { }
+                            finally { $reader.Dispose() }
+                        }
+                    }
+                } finally { $cause.Response.Dispose() }
             }
             # Avoid exposing a provider's temporary signed URL in exception
             # output, while retaining the status needed for a missing manifest.
             $failure = [Net.WebException]::new("更新下载连接失败（HTTP $httpStatus）。")
             $failure.Data['ArtemisHttpStatus'] = $httpStatus
+            $failure.Data['ArtemisManifestMissing'] = $missingManifest
             throw $failure
         }
         $status = [int]$response.StatusCode
@@ -212,7 +238,7 @@ function Read-UpdateBytes([Uri]$Uri, [int]$Maximum) {
     }
 }
 
-function Get-UpdateTarget([string]$Root, [string]$Relative) {
+function Get-UpdateTarget([string]$Root, [string]$Relative, [string]$Product = 'ArtemisOS-15') {
     $rootFiles = @('launch.ps1','settings.ps1','initialize.ps1','configure.ps1','configure.vbs',
         'start-auto.vbs','start-software.vbs','version.ini','ArtemisOS15.ico')
     $segments = $Relative -split '/'
@@ -223,6 +249,15 @@ function Get-UpdateTarget([string]$Root, [string]$Relative) {
     $allowed = $Relative -in $rootFiles -or
         ($Relative -match '^update/[A-Za-z0-9._/-]+$' -and $Relative -notin @('update/recovery.ps1','update/trusted-key.xml','update/server.txt')) -or
         ($Relative -match '^sdk/[A-Za-z0-9._/-]+$')
+    if ($Product -eq 'ArtemisOS-20-Preview') {
+        $allowed = $Relative -in @('version.ini','ArtemisOS.exe','Start-Preview.cmd','Start-Preview.vbs','Start-ArtemisOS20.ps1','Install-Preview.ps1',
+            'Offline-Preview-README.txt','Configure-Preview.cmd','Configure-Preview.ps1','Preview-Settings.ps1','Preview-Graphics.ps1',
+            'Preview-Guest.ps1','settings.ps1','ArtemisOS15.ico','ArtemisPreviewProcess.dll','update/core.ps1','update/apply.ps1','update/windows-update.ps1',
+            'update/Check-Update.cmd','update/bridge.ps1','update/ArtemisUpdate.apk','update/ArtemisGallery.apk') -or
+            $Relative -match '^update/frontend/[A-Za-z0-9._/-]+$' -or
+            $Relative -match '^preview/(?:engine|emulator)/[A-Za-z0-9._/-]+$' -or
+            $Relative -match '^sdk/system-images/android-37\.0/google_apis/x86_64/(?:system\.img|vendor\.img|ramdisk\.img|kernel-ranchu|source\.properties|advancedFeatures\.ini|build\.prop|kernel_cmdline\.txt|NOTICE\.txt|VerifiedBootParams\.textproto)$'
+    }
     if (-not $allowed) { throw "更新包不能修改此路径：$Relative" }
     $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     $full = [IO.Path]::GetFullPath((Join-Path $Root ($Relative.Replace('/', '\'))))
@@ -240,7 +275,7 @@ function Get-UpdateTarget([string]$Root, [string]$Relative) {
     return $full
 }
 
-function Verify-UpdateManifest([string]$Root, [byte[]]$Bytes, [byte[]]$SignatureBytes, [switch]$AllowNoUpdate) {
+function Verify-UpdateManifest([string]$Root, [byte[]]$Bytes, [byte[]]$SignatureBytes, [switch]$AllowNoUpdate, [string]$Product = 'ArtemisOS-15') {
     $publicPath = Join-Path $Root 'update\trusted-key.xml'
     Assert-UpdatePathSafe $publicPath
     $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
@@ -251,7 +286,7 @@ function Verify-UpdateManifest([string]$Root, [byte[]]$Bytes, [byte[]]$Signature
         if (-not $rsa.VerifyData($Bytes, 'SHA256', $signature)) { throw '更新签名验证失败。' }
     } finally { $rsa.Dispose() }
     $manifest = [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
-    if ($manifest.schema -ne 1 -or $manifest.product -ne 'ArtemisOS-15' -or
+    if ($manifest.schema -ne 1 -or $manifest.product -cne $Product -or
         $manifest.from -notmatch '^\d+\.\d+\.\d+$' -or $manifest.to -notmatch '^\d+\.\d+\.\d+$' -or
         [version]$manifest.to -lt [version]$manifest.from -or $manifest.from -ne (Get-UpdateVersion $Root)) {
         throw '更新包与当前版本不匹配。'
@@ -274,7 +309,7 @@ function Verify-UpdateManifest([string]$Root, [byte[]]$Bytes, [byte[]]$Signature
         if ($null -eq $file -or $file.path -isnot [string] -or $file.sha256 -notmatch '^[0-9a-f]{64}$' -or
             $file.base_sha256 -notmatch '^(?:-|[0-9a-f]{64})$' -or $file.size -isnot [ValueType] -or
             $file.size -lt 0 -or $file.size -gt 10737418240) { throw '更新包文件信息无效。' }
-        [void](Get-UpdateTarget $Root $file.path)
+        [void](Get-UpdateTarget $Root $file.path $Product)
         $key = $file.path.ToLowerInvariant()
         if ($seen.ContainsKey($key)) { throw '更新包包含重复文件。' }
         $seen[$key] = $true
@@ -284,19 +319,23 @@ function Verify-UpdateManifest([string]$Root, [byte[]]$Bytes, [byte[]]$Signature
     return $manifest
 }
 
-function Get-UpdateOffer([string]$Root) {
+function Get-UpdateOffer([string]$Root, [string]$Product = 'ArtemisOS-15') {
     $base = Get-UpdateBaseUri $Root
     $version = Get-UpdateVersion $Root
-    try { $bytes = Read-UpdateBytes (Get-UpdateResourceUri $base "manifests/$version.json") 1048576 }
+    $manifestName = if ($Product -eq 'ArtemisOS-20-Preview') { "preview20-$version" } else { $version }
+    try {
+        $bytes = Read-UpdateBytes (Get-UpdateResourceUri $base "manifests/$manifestName.json") 1048576
+        $signature = Read-UpdateBytes (Get-UpdateResourceUri $base "manifests/$manifestName.sig") 8192
+    }
     catch [Net.WebException] {
-        if ($_.Exception.Data['ArtemisHttpStatus'] -eq 404 -or
-            ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404)) {
-            throw '更新清单不存在，无法确认是否有新版本。'
+        $status = $_.Exception.Data['ArtemisHttpStatus']
+        if ($status -eq 404 -or $_.Exception.Data['ArtemisManifestMissing']) {
+            throw '服务器上缺少当前版本的更新清单或签名，无法检查更新。'
         }
+        if ($status -ge 400) { throw "更新服务器返回 HTTP $status，无法检查更新。" }
         throw '无法连接更新服务器。'
     }
-    $signature = Read-UpdateBytes (Get-UpdateResourceUri $base "manifests/$version.sig") 8192
-    $manifest = Verify-UpdateManifest $Root $bytes $signature -AllowNoUpdate
+    $manifest = Verify-UpdateManifest $Root $bytes $signature -AllowNoUpdate -Product $Product
     if ($manifest.to -ceq $manifest.from) { return $null }
     return [pscustomobject]@{ Base = $base; Bytes = $bytes; Signature = $signature; Manifest = $manifest }
 }
@@ -340,7 +379,7 @@ function Save-UpdateObject([Uri]$Uri, [string]$Path, [long]$ExpectedSize, [strin
     }
 }
 
-function Stage-UpdateOffer([string]$Root, $Offer) {
+function Stage-UpdateOffer([string]$Root, $Offer, [string]$Product = 'ArtemisOS-15') {
     $staging = Join-Path $Root ('data\update\staged-' + [Guid]::NewGuid().ToString('N'))
     Assert-UpdatePathSafe $staging
     [void][IO.Directory]::CreateDirectory($staging)
@@ -350,7 +389,7 @@ function Stage-UpdateOffer([string]$Root, $Offer) {
     [IO.File]::WriteAllBytes((Join-Path $staging 'manifest.json'), $Offer.Bytes)
     [IO.File]::WriteAllBytes((Join-Path $staging 'manifest.sig'), $Offer.Signature)
     foreach ($file in @($Offer.Manifest.files)) {
-        $target = Get-UpdateTarget $Root $file.path
+        $target = Get-UpdateTarget $Root $file.path $Product
         if ($file.base_sha256 -eq '-') {
             if (Test-Path -LiteralPath $target) { throw "更新前文件已存在：$($file.path)" }
         } elseif (-not (Test-Path -LiteralPath $target -PathType Leaf) -or

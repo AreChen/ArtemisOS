@@ -11,11 +11,19 @@
 { Native same-identity upgrades. No discovery scripts, data reset or SDK mixing.
   Native Inno owns uninstall-log append; our journal retains overwritten bytes
   because native rollback alone does not restore an old installation. }
+type
+  TUpgradeRegistrationState = (ursAbsent, ursMissingDirectory, ursMissingRuntime, ursActive);
+  TUpgradeRegistration = record
+    Identity, Key, Path: String;
+    State: TUpgradeRegistrationState;
+  end;
+
 var
   UpgradeRoot, UpgradeIdentity, UpgradeKey, UpgradeError, UpgradeBackup, OriginalUninstallLog: String;
   UpgradeStarted, UpgradeCommitted, UpgradeFailed, PayloadPrepared: Boolean;
   PayloadHashes, UpgradeChanges: TStringList;
   LaunchLock, FrontendLock, OtaLock: THandle;
+  ReleaseRegistration, LegacyRegistration: TUpgradeRegistration;
 
 function UpgradeAttributes(const Path: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -151,29 +159,55 @@ begin
   end;
 end;
 
-procedure DiscoverUpgradeIdentity(const Identity: String);
-var Key, Path: String;
+function DefinitelyMissingUpgradePath(const Path: String): Boolean;
+var ErrorCode: LongWord;
 begin
-  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Identity + '_is1';
-  UpgradeRequire(not RegKeyExists(HKLM32, Key) and not RegKeyExists(HKLM64, Key),
+  Result := False;
+  if UpgradeAttributes(Path) <> $FFFFFFFF then Exit;
+  ErrorCode := UpgradeLastError;
+  if (ErrorCode <> 2) and (ErrorCode <> 3) then Exit;
+  Result := DirExists(AddBackslash(ExtractFileDrive(Path))) and UpgradePathSafe(Path);
+end;
+
+procedure ReadUpgradeRegistration(const Identity: String; var Registration: TUpgradeRegistration);
+var Path, Volume: String;
+begin
+  Registration.Identity := Identity;
+  Registration.State := ursAbsent;
+  Registration.Path := '';
+  Registration.Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Identity + '_is1';
+  UpgradeRequire(not RegKeyExists(HKLM32, Registration.Key) and not RegKeyExists(HKLM64, Registration.Key),
     '检测到机器级安装，当前每用户安装程序不能覆盖它。请保留原数据并联系管理员。');
-  if not RegKeyExists(HKCU64, Key) then begin
-    UpgradeRequire(not RegKeyExists(HKCU32, Key), '检测到不同位数的安装记录，请保留原数据并联系维护人员。');
+  if not RegKeyExists(HKCU64, Registration.Key) then begin
+    UpgradeRequire(not RegKeyExists(HKCU32, Registration.Key), '检测到不同位数的安装记录，请保留原数据并联系维护人员。');
     Exit;
   end;
-  UpgradeRequire(RegQueryStringValue(HKCU64, Key, 'InstallLocation', Path) and (Path <> ''),
+  UpgradeRequire(RegQueryStringValue(HKCU64, Registration.Key, 'InstallLocation', Path) and (Path <> ''),
     '原安装记录缺少目录，请保留原数据并联系维护人员。');
-  { Older identity changes could leave an uninstall record after its directory
-    was removed. It must not hide another valid installation. Do not delete
-    that registration or infer anything about an inaccessible existing path. }
-  if UpgradeAttributes(NormalInstallPath(Path)) = $FFFFFFFF then
-    if (UpgradeLastError = 2) or (UpgradeLastError = 3) then begin
-      Log('忽略目录已不存在的历史安装记录：' + Identity); Exit;
-    end;
+  Volume := AddBackslash(ExtractFileDrive(Path));
+  UpgradeRequire((Volume <> '\') and (CompareText(Copy(Path, 1, Length(Volume)), Volume) = 0),
+    '原安装记录的目录不是完整路径，请保留原数据并联系维护人员。');
+  Registration.Path := NormalInstallPath(Path);
+  Registration.State := ursActive;
+  if DefinitelyMissingUpgradePath(Registration.Path) then
+    Registration.State := ursMissingDirectory
+  else if DirExists(Registration.Path) and
+    DefinitelyMissingUpgradePath(AddBackslash(Registration.Path) + 'sdk\emulator\emulator.exe') then
+    Registration.State := ursMissingRuntime;
+end;
+
+procedure DiscoverUpgradeIdentity(const Identity: String; var Registration: TUpgradeRegistration);
+begin
+  ReadUpgradeRegistration(Identity, Registration);
+  case Registration.State of
+    ursAbsent: Exit;
+    ursMissingDirectory: begin Log('忽略目录已不存在的历史安装记录：' + Identity); Exit; end;
+    ursMissingRuntime: begin Log('原模拟器程序已移除，保留原目录：' + Registration.Path); Exit; end;
+  end;
   UpgradeRequire(UpgradeIdentity = '', '检测到多个有效 ArtemisOS 安装身份，请保留原安装并联系维护人员。');
   UpgradeIdentity := Identity;
-  UpgradeKey := Key;
-  UpgradeRoot := NormalInstallPath(Path);
+  UpgradeKey := Registration.Key;
+  UpgradeRoot := Registration.Path;
 end;
 
 function SelectedInstallIdentity(Param: String): String;
@@ -182,10 +216,24 @@ begin
   else Result := ExpandConstant('{#ReleaseAppId}');
 end;
 
-function SelectedInstallDirectory(Param: String): String;
+procedure RequireUnchangedFreshRegistration(const Original: TUpgradeRegistration);
+var Current: TUpgradeRegistration;
 begin
-  if UpgradeRoot <> '' then Result := UpgradeRoot
-  else Result := ExpandConstant('{localappdata}\{#ReleaseDefaultDirName}');
+  if Original.Identity = '' then Exit;
+  ReadUpgradeRegistration(Original.Identity, Current);
+  UpgradeRequire((Current.State = Original.State) and
+    (CompareText(Current.Path, Original.Path) = 0),
+    '安装状态已改变，请关闭并重新运行安装包以识别原目录。');
+end;
+
+function PreservesOldInstallDirectory(const Path: String): Boolean;
+var Destination: String;
+begin
+  Destination := AddBackslash(NormalInstallPath(Path));
+  Result := ((ReleaseRegistration.State <> ursMissingRuntime) or
+    (Pos(Lowercase(AddBackslash(ReleaseRegistration.Path)), Lowercase(Destination)) <> 1)) and
+    ((LegacyRegistration.State <> ursMissingRuntime) or
+    (Pos(Lowercase(AddBackslash(LegacyRegistration.Path)), Lowercase(Destination)) <> 1));
 end;
 
 function RecoveryRegistryKey(const Identity: String): String;
@@ -320,12 +368,12 @@ begin
 #ifdef UpgradeLegacyTestId
   RecoverKnownInstallation('{#UpgradeLegacyTestId}');
 #endif
-  DiscoverUpgradeIdentity(ExpandConstant('{#ReleaseAppId}'));
+  DiscoverUpgradeIdentity(ExpandConstant('{#ReleaseAppId}'), ReleaseRegistration);
 #if ReleaseAppId == "ArtemisOS15-Release"
-  DiscoverUpgradeIdentity('{E49344F1-069E-4DA4-A5B7-232C0BE325A8}');
+  DiscoverUpgradeIdentity('{E49344F1-069E-4DA4-A5B7-232C0BE325A8}', LegacyRegistration);
 #endif
 #ifdef UpgradeLegacyTestId
-  DiscoverUpgradeIdentity('{#UpgradeLegacyTestId}');
+  DiscoverUpgradeIdentity('{#UpgradeLegacyTestId}', LegacyRegistration);
 #endif
   if UpgradeRoot = '' then Exit;
   UpgradeRequire(UpgradePathSafe(UpgradeRoot) and DirExists(UpgradeRoot), '原安装目录不安全或无法访问。');

@@ -34,10 +34,12 @@ try {
         if ($center.A -lt 240 -or $center.R -lt 180 -or $center.G -lt 180 -or $center.B -lt 180) { throw 'The center of the ArtemisOS logo was not preserved.' }
     } finally { $brand.Dispose() }
     $provenance = Get-Content -LiteralPath (Join-Path $stage 'update\frontend\third-party\sources.json') -Raw | ConvertFrom-Json
-    if ($provenance.redistributionReviewStatus -cne 'pending' -or $provenance.scrcpyVersion -cne '4.1') { throw 'The development copy incorrectly claims release clearance or changed version.' }
+    # This fixture uses the legacy Android 15 preparer. Its checked-in source
+    # bundle is prepared, but the staging step cannot certify publication.
+    if ($provenance.redistributionReviewStatus -cne 'source-bundle-prepared-publication-required' -or $provenance.scrcpyVersion -cne '4.1') { throw 'Unexpected Android 15 source bundle status or runtime version.' }
     & $prepare -TargetRoot $stage
     if (@(Get-ChildItem -LiteralPath (Join-Path $stage 'update\frontend') -Recurse -File -Filter '*.previous').Count -ne 0) { throw 'Repeated runtime preparation left a backup file.' }
-    Write-Host 'PASS: fixed scrcpy runtime, branded assets, shared ADB and explicit pending redistribution review.'
+    Write-Host 'PASS: legacy scrcpy runtime, branded assets, shared ADB and explicit publication requirement.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture).TrimEnd('\')
     $allowed = [IO.Path]::GetFullPath($fixtureParent).TrimEnd('\') + '\'

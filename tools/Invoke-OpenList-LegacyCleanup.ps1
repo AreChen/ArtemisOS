@@ -64,7 +64,7 @@ if ((Get-FileHash -LiteralPath $publicKeyPath -Algorithm SHA256).Hash.ToLowerInv
 }
 $publicKey = [IO.File]::ReadAllText($publicKeyPath)
 $serverBase = Get-UpdateBaseUri $ClientRoot
-if ($serverBase.Scheme -cne 'https' -or $serverBase.Host -cne 'cloudx.playones.com' -or
+if ($serverBase.Scheme -cne 'https' -or $serverBase.Host -cne 'updates.example.invalid' -or
     -not $serverBase.IsDefaultPort -or $serverBase.Query -cne '?d' -or $serverBase.UserInfo -or
     $serverBase.Fragment -or $serverBase.AbsolutePath -cnotmatch '^/sd/([A-Za-z0-9_-]+)/$') {
     throw 'Unexpected configured update endpoint.'
@@ -104,7 +104,7 @@ try {
     $login = $null
     $me = Invoke-CleanupOpenListJson 'GET' '/api/me' $null $true
     if ($me.code -ne 200 -or $me.data.disabled -or [int]$me.data.role -ne 0 -or
-        $me.data.base_path -cne '/CLOUD/Footage/EAPIL/Artemis' -or ([int]$me.data.permission -band 8) -eq 0) {
+        $me.data.base_path -cne '/example/Artemis' -or ([int]$me.data.permission -band 8) -eq 0) {
         throw 'Unexpected cleanup account.'
     }
     $share = Invoke-CleanupOpenListJson 'GET' ('/api/share/get?id=' + [Uri]::EscapeDataString($shareId)) $null $true

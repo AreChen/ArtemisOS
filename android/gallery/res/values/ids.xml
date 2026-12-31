@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="library_title" />
+    <item type="id" name="media_access" />
+    <item type="id" name="filter_all" />
+    <item type="id" name="filter_images" />
+    <item type="id" name="filter_videos" />
+    <item type="id" name="media_count" />
+    <item type="id" name="media_status" />
+    <item type="id" name="media_grid" />
+    <item type="id" name="media_item" />
+    <item type="id" name="preview_back" />
+    <item type="id" name="preview_title" />
+    <item type="id" name="media_details" />
+    <item type="id" name="video_surface" />
+    <item type="id" name="play_pause" />
+    <item type="id" name="playback_seek" />
+    <item type="id" name="playback_time" />
+    <item type="id" name="playback_duration" />
+    <item type="id" name="video_fullscreen" />
+</resources>

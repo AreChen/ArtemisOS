@@ -106,6 +106,21 @@ try {
         $origin.Add('/d/fixture/ota/manifests/1.0.4.json',200,$json,'application/json',$null)
         $origin.Add('/d/fixture/ota/manifests/1.0.4.sig',200,$sig,'application/octet-stream',$null)
         Assert ($null -eq (Get-UpdateOffer $root)) 'valid signed no-update sentinel on new updater'
+        $missingBody = Bytes '<html><p>failed link: failed to get file: object not found</p></html>'
+        [IO.File]::WriteAllText((Join-Path $root 'data\update\server.txt'),($origin.BaseUri+'d/missing/ota/'))
+        $origin.Add('/d/missing/ota/manifests/1.0.4.json',500,$missingBody,'text/html; charset=utf-8',$null)
+        Rejected {Get-UpdateOffer $root} 'specific OpenList response reports a missing manifest' '清单或签名'
+        [IO.File]::WriteAllText((Join-Path $root 'data\update\server.txt'),($origin.BaseUri+'d/missing-signature/ota/'))
+        $origin.Add('/d/missing-signature/ota/manifests/1.0.4.json',200,$json,'application/json',$null)
+        $origin.Add('/d/missing-signature/ota/manifests/1.0.4.sig',500,$missingBody,'text/html; charset=utf-8',$null)
+        Rejected {Get-UpdateOffer $root} 'a missing signature also stops the update check' '清单或签名'
+        [IO.File]::WriteAllText((Join-Path $root 'data\update\server.txt'),($origin.BaseUri+'d/storage-failure/ota/'))
+        $origin.Add('/d/storage-failure/ota/manifests/1.0.4.json',500,(Bytes '<html>storage failure</html>'),'text/html',$null)
+        Rejected {Get-UpdateOffer $root} 'unclassified server failure reports its HTTP status' 'HTTP 500'
+        $cdn.Add('/temporary/failure',500,$missingBody,'text/html',$null)
+        [IO.File]::WriteAllText((Join-Path $root 'data\update\server.txt'),($origin.BaseUri+'d/redirect-failure/ota/'))
+        $origin.Add('/d/redirect-failure/ota/manifests/1.0.4.json',302,(Bytes ''),'text/html',($cdn.BaseUri+'temporary/failure'))
+        Rejected {Get-UpdateOffer $root} 'CDN HTTP 500 is separate from an OpenList missing manifest' 'HTTP 500'
         [IO.File]::WriteAllText((Join-Path $root 'data\update\server.txt'),($origin.BaseUri+'badpair/'))
         $origin.Add('/badpair/manifests/1.0.4.json',200,$json,'application/json',$null)
         $badSig=[byte[]]$sig.Clone();$badSig[20]=if($badSig[20] -eq 65){66}else{65}

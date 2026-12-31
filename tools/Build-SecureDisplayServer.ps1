@@ -1,31 +1,44 @@
 param(
  [string]$AndroidSdk=(Join-Path $env:LOCALAPPDATA 'Android/Sdk'),
  [string]$OutputDirectory,
- [string]$JavaHome=$env:JAVA_HOME
+ [string]$JavaHome=$env:JAVA_HOME,
+ [string]$Android17SourceArchive
 )
 $ErrorActionPreference='Stop'
 foreach($module in @('Microsoft.PowerShell.Utility','Microsoft.PowerShell.Management')){
  Import-Module (Join-Path $PSHOME ('Modules/'+$module+'/'+$module+'.psd1')) -ErrorAction Stop
 }
 $project=Split-Path -Parent $PSScriptRoot
-if(-not $OutputDirectory){$OutputDirectory=Join-Path $project 'build/secure-display-server'}
+$version='4.1'
+$platform='36'
+$variantDirectory='build/secure-display-server'
+if($Android17SourceArchive){
+ $version='5.2'
+ $platform='37.0'
+ $variantDirectory='build/display-server-52'
+}
+if(-not $OutputDirectory){$OutputDirectory=Join-Path $project $variantDirectory}
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 $upstream=Join-Path $project 'third-party/scrcpy-4.1/source-archives/scrcpy-4.1.tar.gz'
 $custom=Join-Path $project 'third-party/artemis-scrcpy-display'
 $expected='537b2ade623cb94b6edddfa5c61bf0b0af21484aa8365ea2531b686ea573249a'
-if((Get-FileHash -LiteralPath $upstream -Algorithm SHA256).Hash -ne $expected){throw 'Pinned official scrcpy 4.1 source archive hash mismatch.'}
-$androidJar=Join-Path $AndroidSdk 'platforms/android-36/android.jar'
-$frameworkAidl=Join-Path $AndroidSdk 'platforms/android-36/framework.aidl'
+if($Android17SourceArchive){
+ $upstream=(Resolve-Path -LiteralPath $Android17SourceArchive).Path
+ $expected='c920f5d70b2eec242cf8f227e68ad01a8e75e2e7328ee579940d937986f2ff34'
+}
+if((Get-FileHash -LiteralPath $upstream -Algorithm SHA256).Hash -ne $expected){throw "Pinned official scrcpy $version source archive hash mismatch."}
+$androidJar=Join-Path $AndroidSdk "platforms/android-$platform/android.jar"
+$frameworkAidl=Join-Path $AndroidSdk "platforms/android-$platform/framework.aidl"
 $buildTools=Join-Path $AndroidSdk 'build-tools/36.0.0'
 $aidl=Join-Path $buildTools 'aidl.exe'
 $d8=Join-Path $buildTools 'd8.bat'
 $lambda=Join-Path $buildTools 'core-lambda-stubs.jar'
-foreach($file in @($androidJar,$frameworkAidl,$aidl,$d8,$lambda)){if(-not (Test-Path -LiteralPath $file -PathType Leaf)){throw "Required Android SDK 36 file missing: $file"}}
+foreach($file in @($androidJar,$frameworkAidl,$aidl,$d8,$lambda)){if(-not (Test-Path -LiteralPath $file -PathType Leaf)){throw "Required Android SDK file missing: $file"}}
 if($JavaHome){$javac=Join-Path $JavaHome 'bin/javac.exe';$java=Join-Path $JavaHome 'bin/java.exe'}else{$javac=(Get-Command javac.exe -ErrorAction Stop).Source;$java=(Get-Command java.exe -ErrorAction Stop).Source}
 if(-not (Test-Path -LiteralPath $javac)){throw 'JDK javac is required.'}
 # Every run starts in a unique workspace. No recursive deletion or mutation of SDK/upstream sources.
 $work=Join-Path $OutputDirectory ('work-'+[Guid]::NewGuid().ToString('N'))
-$source=Join-Path $work 'scrcpy-4.1'
+$source=Join-Path $work "scrcpy-$version"
 $classes=Join-Path $work 'classes'
 $gen=Join-Path $work 'gen'
 foreach($dir in @($work,$classes,(Join-Path $gen 'com/genymobile/scrcpy'))){[void][IO.Directory]::CreateDirectory($dir)}
@@ -41,6 +54,11 @@ $patch=Join-Path $custom 'secure-display.patch'
 Invoke-Native 'git' @('-C',$source,'init','--quiet')
 Invoke-Native 'git' @('-C',$source,'apply','--check',$patch)
 Invoke-Native 'git' @('-C',$source,'apply',$patch)
+if($Android17SourceArchive){
+ $scope=Join-Path $custom 'android17-scope.patch'
+ Invoke-Native 'git' @('-C',$source,'apply','--check',$scope)
+ Invoke-Native 'git' @('-C',$source,'apply',$scope)
+}
 $javaSource=Join-Path $source 'server/src/main/java'
 Copy-Item -LiteralPath (Join-Path $custom 'src/ArtemisDisplayPolicy.java') -Destination (Join-Path $javaSource 'com/genymobile/scrcpy/ArtemisDisplayPolicy.java')
 # Fail before AIDL/javac/D8 if a source patch was skipped or malformed. The full
@@ -51,9 +69,9 @@ if(-not $?){throw 'Secure display pre-compilation source checks failed.'}
 package com.genymobile.scrcpy;
 public final class BuildConfig {
  public static final boolean DEBUG = false;
- public static final String VERSION_NAME = "4.1";
+ public static final String VERSION_NAME = "SCRCPY_VERSION";
 }
-'@,[Text.UTF8Encoding]::new($false))
+'@.Replace('SCRCPY_VERSION',$version),[Text.UTF8Encoding]::new($false))
 $aidlSource=Join-Path $source 'server/src/main/aidl'
 Push-Location -LiteralPath $aidlSource
 try {
@@ -79,15 +97,19 @@ Copy-Item -LiteralPath $dexOutput -Destination $artifact -Force
 $javaVersion=(& rtk proxy $java --version | Out-String).Trim()
 if($LASTEXITCODE -ne 0){throw 'Cannot determine the JDK version.'}
 $record=[ordered]@{
- variant='ArtemisOS-local-secure-display';protocolVersion='4.1';upstreamTag='v4.1';
+ variant='ArtemisOS-local-secure-display';protocolVersion=$version;upstreamTag="v$version";
  upstreamSha256=$expected;patchSha256=(Get-FileHash $patch).Hash.ToLowerInvariant();
  policySha256=(Get-FileHash (Join-Path $custom 'src/ArtemisDisplayPolicy.java')).Hash.ToLowerInvariant();
  artifactSha256=(Get-FileHash $artifact).Hash.ToLowerInvariant();artifactBytes=(Get-Item $artifact).Length;
- androidPlatform=36;buildTools='36.0.0';java=$javaVersion;sourceRoot=$source;
+ androidPlatform=$platform;buildTools='36.0.0';java=$javaVersion;sourceRoot=$source;
  builtAtUtc=[DateTime]::UtcNow.ToString('o');deviceValidation='Not performed by this build';
 }
 $record|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $OutputDirectory 'build-record.json') -Encoding UTF8
-$manifest=[ordered]@{variant=$record.variant;revision='artemis-secure-display-r2';serverSha256=$record.artifactSha256;upstreamArchiveSha256=$expected;protocolVersion='4.1';patchSha256=$record.patchSha256;policySha256=$record.policySha256;buildScriptSha256=(Get-FileHash $PSCommandPath).Hash.ToLowerInvariant()}
+$manifest=[ordered]@{variant=$record.variant;revision='artemis-secure-display-r2';serverSha256=$record.artifactSha256;upstreamArchiveSha256=$expected;protocolVersion=$version;patchSha256=$record.patchSha256;policySha256=$record.policySha256;buildScriptSha256=(Get-FileHash $PSCommandPath).Hash.ToLowerInvariant()}
+if($Android17SourceArchive){
+ $manifest.revision='artemis-display-17-r3'
+ $manifest.scopeSha256=(Get-FileHash $scope).Hash.ToLowerInvariant()
+}
 $manifest|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding UTF8
 Write-Output "Built dedicated server: $artifact"
 Write-Output "SHA256: $($record.artifactSha256)"

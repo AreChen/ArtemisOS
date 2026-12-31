@@ -15,7 +15,24 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'stage\settings.ps1') -Destination $fixture
     Copy-Item -LiteralPath (Join-Path $project 'stage\configure.ps1') -Destination $fixture
     . (Join-Path $fixture 'settings.ps1')
-    Assert ((Get-ArtemisPreferences).Graphics -ceq 'host') 'The existing hardware default changed.'
+    Assert ((Get-ArtemisPreferences).Graphics -ceq 'auto') 'The default does not use automatic graphics selection.'
+    $hardware = @(
+        [pscustomobject]@{ Name='Intel(R) UHD Graphics 770'; PNPDeviceID='PCI\VEN_8086&DEV_A780&SUBSYS_88821043'; ConfigManagerErrorCode=0 }
+        [pscustomobject]@{ Name='NVIDIA GeForce RTX 3080 Ti'; PNPDeviceID='PCI\VEN_10DE&DEV_2208'; ConfigManagerErrorCode=0 }
+        [pscustomobject]@{ Name='AMD Radeon 890M'; PNPDeviceID='PCI\VEN_1002&DEV_150E'; ConfigManagerErrorCode=0 }
+    )
+    foreach ($adapter in $hardware) {
+        Assert (((Get-ArtemisGraphicsCandidates 'auto' @($adapter)) -join '/') -ceq 'vulkan/host/swangle') "Automatic mode did not prioritize Vulkan for $($adapter.Name)."
+    }
+    $unusable = @(
+        [pscustomobject]@{ Name='Virtual Display Adapter'; PNPDeviceID='ROOT\DISPLAY\0000'; ConfigManagerErrorCode=0 }
+        [pscustomobject]@{ Name='AMD Radeon'; PNPDeviceID='PCI\VEN_1002&DEV_150E'; ConfigManagerErrorCode=22 }
+        [pscustomobject]@{ Name='Microsoft Basic Display Adapter'; PNPDeviceID='PCI\VEN_10DE&DEV_2208'; ConfigManagerErrorCode=0 }
+    )
+    Assert (((Get-ArtemisGraphicsCandidates 'auto' $unusable) -join '/') -ceq 'host/swangle') 'Automatic mode picked Vulkan without a usable PCI display adapter.'
+    foreach ($explicit in @('host', 'vulkan', 'vulkan_intel', 'vulkan_amd', 'swangle', 'lavapipe')) {
+        Assert (((Get-ArtemisGraphicsCandidates $explicit $hardware) -join '/') -ceq $explicit) "An explicit $explicit selection received fallback candidates."
+    }
     Write-ArtemisPreferences 'medium' '0' '1' 'unicom' 'host' '1080p'
     & (Join-Path $fixture 'configure.ps1') -NoGui -SetGraphics vulkan
     $saved = Get-ArtemisPreferences
@@ -41,9 +58,9 @@ try {
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
         [IO.File]::WriteAllText($path,'fixture-provider',[Text.Encoding]::ASCII)
     }
-    $manifest = @{schemaVersion=1;runtimeVersion='37.3.9';runtimeBuild='16863232';provider='angle-swiftshader-vulkan';glesProvider='lib64/gles_swiftshader';vulkanIcd='lib64/vulkan/vk_swiftshader_icd.json'}
+    $manifest = @{schemaVersion=1;runtimeVersion='37.3.10';runtimeBuild='16970787';provider='angle-swiftshader-vulkan';glesProvider='lib64/gles_swiftshader';vulkanIcd='lib64/vulkan/vk_swiftshader_icd.json'}
     [IO.File]::WriteAllText((Join-Path $fixture 'modern-vulkan.json'),($manifest | ConvertTo-Json),[Text.Encoding]::UTF8)
-    [IO.File]::WriteAllText((Join-Path $fixture 'source.properties'),"Pkg.Revision=37.3.9`nPkg.BuildId=16863232`n",[Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText((Join-Path $fixture 'source.properties'),"Pkg.Revision=37.3.10`nPkg.BuildId=16970787`n",[Text.Encoding]::ASCII)
     $original = [Environment]::GetEnvironmentVariable('VK_DRIVER_FILES','Process')
     try {
         [Environment]::SetEnvironmentVariable('VK_DRIVER_FILES','inherited-swiftshader.json','Process')
@@ -67,6 +84,10 @@ try {
     [IO.File]::WriteAllText((Join-Path $fixture $providerFiles[0]),'fixture-provider',[Text.Encoding]::ASCII)
     [IO.File]::WriteAllText((Join-Path $fixture 'source.properties'),"Pkg.Revision=37.3.6`nPkg.BuildId=16696583`n",[Text.Encoding]::ASCII)
     Assert-Rejected { Get-ArtemisGraphicsEnvironment 'vulkan' $fixture } 'An unvalidated runtime version was accepted.'
+    [IO.File]::WriteAllText((Join-Path $fixture 'source.properties'),"Pkg.Revision=37.3.9`nPkg.BuildId=16863232`n",[Text.Encoding]::ASCII)
+    Assert-Rejected { Get-ArtemisGraphicsEnvironment 'swangle' $fixture } 'Software accepted a mixed Beta runtime and Stable provider manifest.'
+    [IO.File]::WriteAllText((Join-Path $fixture 'source.properties'),"Pkg.Revision=37.3.10`nPkg.BuildId=16970787`nPkg.BuildId=16863232`n",[Text.Encoding]::ASCII)
+    Assert-Rejected { Get-ArtemisGraphicsEnvironment 'vulkan' $fixture } 'A duplicated runtime build was accepted.'
 
     # A successful launch must be identifiable as hardware Vulkan, not merely as ANGLE/Vulkan.
     foreach ($device in @('NVIDIA GeForce RTX 3080 Ti','NVIDIA RTX 6000 Ada Generation','Quadro RTX 4000','Intel Graphics','Intel(R) Arc(TM) Graphics','Intel(R) Iris(R) Xe Graphics','AMD Radeon Graphics','AMD Radeon(TM) 890M')) {

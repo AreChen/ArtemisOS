@@ -14,7 +14,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'stage\settings.ps1') -Destination $fixture
     Copy-Item -LiteralPath (Join-Path $project 'stage\configure.ps1') -Destination $fixture
     . (Join-Path $fixture 'settings.ps1')
-    Assert ((Get-ArtemisPreferences).Graphics -ceq 'host') 'The default changed without user selection.'
+    Assert ((Get-ArtemisPreferences).Graphics -ceq 'auto') 'The default does not use automatic graphics selection.'
     Write-ArtemisPreferences 'medium' '0' '1' 'unicom' 'vulkan_intel' '1080p'
     & (Join-Path $fixture 'configure.ps1') -NoGui -SetGraphics vulkan_intel
     $saved = Get-ArtemisPreferences

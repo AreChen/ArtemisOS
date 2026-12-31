@@ -1,4 +1,4 @@
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [switch]$Android17)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'stage\update\frontend' }
@@ -9,10 +9,11 @@ if (-not (Test-Path -LiteralPath $compiler)) { throw '需要 Windows .NET Framew
 $destination = Join-Path $OutputDirectory 'ArtemisFrontend.exe'
 $temporary = Join-Path $OutputDirectory ('ArtemisFrontend-' + [guid]::NewGuid().ToString('N') + '.exe')
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'desktop\frontend') -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
+$icon = if ($Android17) { 'desktop\frontend\assets\ArtemisOS17.ico' } else { 'stage\ArtemisOS15.ico' }
 $arguments = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug:pdbonly',('/out:'+$temporary),
     '/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
     '/reference:System.Management.dll','/reference:System.Web.Extensions.dll',
-    ('/win32manifest:'+(Join-Path $root 'desktop\frontend\frontend.manifest')),('/win32icon:'+(Join-Path $root 'stage\ArtemisOS15.ico'))) + $sources
+    ('/win32manifest:'+(Join-Path $root 'desktop\frontend\frontend.manifest')),('/win32icon:'+(Join-Path $root $icon))) + $sources
 try {
     & rtk proxy $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "Frontend 编译失败 ($LASTEXITCODE)。" }

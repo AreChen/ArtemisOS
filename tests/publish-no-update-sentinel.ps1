@@ -20,6 +20,7 @@ $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider(2048)
 $rsa.PersistKeyInCsp = $false
 try {
     $public = $rsa.ToXmlString($false)
+    [IO.File]::WriteAllText((Join-Path $base 'update\trusted-key.xml'), $public)
     [IO.File]::WriteAllText((Join-Path $target 'update\trusted-key.xml'), $public)
     $private = [Text.Encoding]::UTF8.GetBytes($rsa.ToXmlString($true))
     try {
@@ -43,6 +44,19 @@ try {
     if ($update.from -ne '0.3.4' -or $update.to -ne '0.3.5' -or @($update.files).Count -ne 2) {
         throw 'Update manifest is missing or has an unexpected baseline.'
     }
+    $otherKey = New-Object Security.Cryptography.RSACryptoServiceProvider(2048)
+    $otherKey.PersistKeyInCsp = $false
+    try { [IO.File]::WriteAllText((Join-Path $base 'update\trusted-key.xml'), $otherKey.ToXmlString($false)) }
+    finally { $otherKey.Dispose() }
+    $wrongTrustRepo = Join-Path $fixture 'other-trust-repository'
+    $rejected = $false
+    try {
+        & $publisher -BaseRoot $base -TargetRoot $target -Repository $wrongTrustRepo -KeyDirectory $keys
+    } catch { $rejected = $_.Exception.Message -like '*使用不同的 OTA 公钥*' }
+    if (-not $rejected -or (Test-Path -LiteralPath $wrongTrustRepo)) {
+        throw 'Publishing must reject an incompatible installed trust key before writing files.'
+    }
+    [IO.File]::WriteAllText((Join-Path $base 'update\trusted-key.xml'), $public)
     $before = (Get-FileHash -LiteralPath $sentinelPath -Algorithm SHA256).Hash
     $rejected = $false
     try {

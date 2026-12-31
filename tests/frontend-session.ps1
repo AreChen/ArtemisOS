@@ -1,4 +1,4 @@
-param([string[]]$Scenarios = @('normal','normal-isolation','cancel-before-backend','cancel-before-receipt','failed-backend-crashed','backend-crashed','wrapper-crashed','viewer-crashed','reconnect','renderer-reset','renderer-reset-limit','recovery-manual-race','recovery-coalesced','recovery-close-race','update','update-close-race','recovery-update-race'))
+param([string[]]$Scenarios = @('normal','normal-isolation','launcher-exits-during-init','launcher-exits-then-init-fails','launcher-exits-without-receipt','cancel-before-backend','cancel-before-receipt','failed-backend-crashed','backend-crashed','wrapper-crashed','viewer-crashed','reconnect','renderer-reset','renderer-reset-limit','recovery-manual-race','recovery-coalesced','recovery-close-race','update','update-close-race','recovery-update-race'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $fixtureRoot = Join-Path $root ('build\frontend-session-tests-' + [guid]::NewGuid().ToString('N'))

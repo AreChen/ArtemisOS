@@ -24,7 +24,7 @@ $mocks = @'
 function Invoke-OpenListJson([string]$Method, [string]$Path, $Body, [bool]$Authenticated) {
     $s = $global:ArtemisBridgeFixture
     if ($Path -ceq '/api/auth/login') { return @{code=200; data=@{token='fixture-token'}} }
-    if ($Path -ceq '/api/me') { return @{code=200; data=@{disabled=$false;role=$s.Role;base_path='/CLOUD/Footage/EAPIL/Artemis';permission=65528}} }
+    if ($Path -ceq '/api/me') { return @{code=200; data=@{disabled=$false;role=$s.Role;base_path='/example/Artemis';permission=65528}} }
     if ($Path -clike '/api/share/get*') {
         return @{code=200;data=@{disabled=$false;pwd='';files=@($s.ShareRoot);expires=''}}
     }
@@ -119,7 +119,7 @@ function New-Fixture {
     }
     return [pscustomobject]@{ Files=$files; Writes=(New-Object 'System.Collections.Generic.List[string]');
         NewObject=$newObject; NewObjectPath=$objectPath; NewJson=$bridgeJson; NewSig=$bridgeSig;
-        FailPublish=$false; FailRemove=''; ShareRoot='/CLOUD/Footage/EAPIL/Artemis/ota'; Role=0; Project=$project;
+        FailPublish=$false; FailRemove=''; ShareRoot='/example/Artemis/ota'; Role=0; Project=$project;
         ListFault=''; ListRounds=@{} }
 }
 function Invoke-Fixture($Fixture, [switch]$Apply) {
@@ -181,7 +181,7 @@ try {
         Assert-Rejected { Invoke-Fixture $inventoryFault -Apply } ('Invalid inventory is rejected: ' + $fault)
         Assert ($inventoryFault.Writes.Count -eq 0) ('Invalid inventory causes no writes: ' + $fault)
     }
-    $scope = New-Fixture; $scope.ShareRoot = '/CLOUD/Footage/EAPIL/other'
+    $scope = New-Fixture; $scope.ShareRoot = '/example/other'
     Assert-Rejected { Invoke-Fixture $scope -Apply } 'A changed share scope stops publication.'
     Assert ($scope.Writes.Count -eq 0) 'A changed share scope caused no writes.'
     $admin = New-Fixture; $admin.Role = 1

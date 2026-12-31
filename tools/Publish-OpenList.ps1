@@ -6,12 +6,12 @@ OpenList directory. This script never creates or changes a share.
 .EXAMPLE
 ./Publish-OpenList.ps1 -Repository C:\staged-ota -FromVersion 0.3.4 `
   -TargetVersion 0.3.5 -RemoteRoot /ota `
-  -Credential (Get-Credential)
+  -Server https://updates.example.invalid -PublicBase https://updates.example.invalid/d/example/ota/ -Credential (Get-Credential)
 
 .EXAMPLE
 ./Publish-OpenList.ps1 -Repository C:\staged-ota -SentinelOnly `
   -TargetVersion 0.3.6 -RemoteRoot /ota `
-  -Credential (Get-Credential)
+  -Server https://updates.example.invalid -PublicBase https://updates.example.invalid/d/example/ota/ -Credential (Get-Credential)
 
 SentinelOnly publishes only the signed no-update marker for TargetVersion; it
 never reads or publishes an older version's manifest or any update objects.
@@ -28,10 +28,12 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Sentinel')][switch]$SentinelOnly,
     [Parameter(Mandatory = $true)][string]$TargetVersion,
     [Parameter(Mandatory = $true)][string]$RemoteRoot,
-    [uri]$PublicBase = 'https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/',
-    [uri]$Server = 'https://cloudx.playones.com',
+    [Parameter(Mandatory = $true)][uri]$PublicBase,
+    [Parameter(Mandatory = $true)][uri]$Server,
     [string]$PublicKeyPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'stage\update\trusted-key.xml'),
-    [System.Management.Automation.PSCredential]$Credential
+    [System.Management.Automation.PSCredential]$Credential,
+    [switch]$TestChannel,
+    [ValidateSet('ArtemisOS-15','ArtemisOS-20-Preview')][string]$Product = 'ArtemisOS-15'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +55,9 @@ if (-not $PublicBase.IsAbsoluteUri -or $PublicBase.Scheme -ne 'https' -or
     -not $PublicBase.AbsolutePath.StartsWith('/d/', [StringComparison]::Ordinal) -or
     -not $PublicBase.AbsolutePath.EndsWith('/')) { throw 'PublicBase must be a direct HTTPS /d/ directory on Server.' }
 if ($TargetVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid target version.' }
+if ($TestChannel) {
+    if ($RemoteRoot -cnotmatch '^/ota-gallery-test-[0-9a-f]{12}$') { throw 'Gallery test releases require a separate test directory.' }
+} elseif ($Product -eq 'ArtemisOS-20-Preview' -and $RemoteRoot -cne '/ota') { throw 'Preview manifests are namespaced in the OTA repository.' }
 if (-not $SentinelOnly -and ($FromVersion -notmatch '^\d+\.\d+\.\d+$' -or
     [version]$TargetVersion -le [version]$FromVersion)) { throw 'Invalid source or target version.' }
 $Repository = [IO.Path]::GetFullPath($Repository)
@@ -64,6 +69,15 @@ if (-not $Credential) { throw 'No publishing credentials supplied.' }
 $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
 $rsa.PersistKeyInCsp = $false
 $rsa.FromXmlString([IO.File]::ReadAllText($PublicKeyPath))
+if ($TestChannel) {
+    $formalPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'stage\update\trusted-key.xml'
+    $formalKey = New-Object Security.Cryptography.RSACryptoServiceProvider
+    $formalKey.PersistKeyInCsp = $false
+    try {
+        $formalKey.FromXmlString([IO.File]::ReadAllText($formalPath))
+        if ($rsa.ToXmlString($false) -ceq $formalKey.ToXmlString($false)) { throw 'The gallery test channel requires a separate test key.' }
+    } finally { $formalKey.Dispose() }
+}
 $handler = New-Object System.Net.Http.HttpClientHandler
 $handler.AllowAutoRedirect = $false
 $handler.UseCookies = $false
@@ -109,10 +123,18 @@ function Ensure-RemoteDirectory([string]$Path) {
     if ($created.code -ne 200) { throw "Could not create remote directory (API code $($created.code))." }
 }
 
-function Get-PublicUrl([string]$RelativePath) {
+function Get-RepositoryRemoteName([string]$RelativePath) {
     if ($RelativePath -notmatch '^(objects/[0-9a-f]{64}|manifests/\d+\.\d+\.\d+\.(json|sig))$') {
         throw 'Invalid public repository path.'
     }
+    if ($Product -eq 'ArtemisOS-20-Preview' -and $RelativePath.StartsWith('manifests/')) {
+        return 'manifests/preview20-' + $RelativePath.Substring('manifests/'.Length)
+    }
+    return $RelativePath
+}
+
+function Get-PublicUrl([string]$RelativePath) {
+    $RelativePath = Get-RepositoryRemoteName $RelativePath
     $parts = @($RelativePath.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) })
     return [Uri]::new($PublicBase, ($parts -join '/'))
 }
@@ -171,7 +193,16 @@ function Upload-OpenListFile([string]$LocalPath, [string]$RemotePath) {
         $req.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/octet-stream')
         $req.Content.Headers.ContentLength = $stream.Length
         try { $response = $http.SendAsync($req).GetAwaiter().GetResult() }
-        catch { throw 'OpenList file upload failed.' }
+        catch {
+            $details = [Collections.Generic.List[string]]::new()
+            for ($errorCause = $_.Exception; $errorCause; $errorCause = $errorCause.InnerException) {
+                $detail = $errorCause.GetType().Name
+                if ($errorCause -is [Net.Sockets.SocketException]) { $detail += ':' + $errorCause.SocketErrorCode }
+                if ($errorCause -is [Net.WebException]) { $detail += ':' + $errorCause.Status }
+                $details.Add($detail)
+            }
+            throw ('OpenList file upload failed (' + ($details -join ' -> ') + ').')
+        }
         try {
             if (-not $response.IsSuccessStatusCode) { throw "OpenList upload returned HTTP $([int]$response.StatusCode)." }
             try { $result = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json }
@@ -186,7 +217,7 @@ function Read-SignedManifest([byte[]]$Bytes, [byte[]]$SignatureBytes) {
         $signature = [Convert]::FromBase64String([Text.Encoding]::ASCII.GetString($SignatureBytes).Trim())
         if (-not $rsa.VerifyData($Bytes, 'SHA256', $signature)) { throw 'Invalid signature.' }
         $manifest = [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
-        if ($manifest.schema -ne 1 -or $manifest.product -ne 'ArtemisOS-15' -or
+        if ($manifest.schema -ne 1 -or $manifest.product -cne $Product -or
             $null -eq $manifest.PSObject.Properties['files'] -or $manifest.files -isnot [array]) {
             throw 'Invalid manifest structure.'
         }
@@ -209,7 +240,15 @@ function Publish-AndVerify([string]$RelativePath) {
     $local = Join-Path $Repository ($RelativePath.Replace('/', '\'))
     $size = (Get-Item -LiteralPath $local).Length
     $hash = (Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash.ToLowerInvariant()
-    Upload-OpenListFile $local ($RemoteRoot + '/' + $RelativePath)
+    $remotePath = $RemoteRoot + '/' + (Get-RepositoryRemoteName $RelativePath)
+    if ($Product -eq 'ArtemisOS-20-Preview' -and $RelativePath -cmatch '^objects/[a-f0-9]{64}$' -and $size -gt 64MB) {
+        # Large Windows engine and Android system-image objects use the same
+        # resumable transport as the installer, never the live manifest pair.
+        . (Join-Path $PSScriptRoot 'OpenList-Multipart.ps1')
+        Send-ArtifactInChunks $local $remotePath $size $hash
+    } else {
+        Upload-OpenListFile $local $remotePath
+    }
     Test-PublicObject $RelativePath $size $hash
 }
 
@@ -280,7 +319,7 @@ try {
     # Reuse an exact match; never replace different bytes at the target version.
     foreach ($ext in @('json', 'sig')) {
         $relative = "manifests/$TargetVersion.$ext"
-        if ($null -ne (Get-RemoteMeta ($RemoteRoot + '/' + $relative))) {
+        if ($null -ne (Get-RemoteMeta ($RemoteRoot + '/' + (Get-RepositoryRemoteName $relative)))) {
             $limit = if ($ext -eq 'json') { 1048576 } else { 8192 }
             if (-not (Test-RemoteEqualsLocal $relative $limit)) {
                 throw 'The target version already has different manifest bytes; refusing to overwrite them.'
@@ -288,8 +327,8 @@ try {
         }
     }
     if (-not $SentinelOnly) {
-        $sourceJson = Get-RemoteMeta "$RemoteRoot/manifests/$FromVersion.json"
-        $sourceSig = Get-RemoteMeta "$RemoteRoot/manifests/$FromVersion.sig"
+        $sourceJson = Get-RemoteMeta ($RemoteRoot + '/' + (Get-RepositoryRemoteName "manifests/$FromVersion.json"))
+        $sourceSig = Get-RemoteMeta ($RemoteRoot + '/' + (Get-RepositoryRemoteName "manifests/$FromVersion.sig"))
         if ($null -eq $sourceJson -and $null -ne $sourceSig) {
             if (-not (Test-RemoteEqualsLocal "manifests/$FromVersion.sig" 8192)) {
                 throw 'Existing source signature has no matching JSON; refusing to replace it.'
@@ -311,7 +350,7 @@ try {
     }
     foreach ($hash in @($objects.Keys | Sort-Object)) {
         $relative = 'objects/' + $hash
-        $remote = Get-RemoteMeta ($RemoteRoot + '/' + $relative)
+        $remote = Get-RemoteMeta ($RemoteRoot + '/' + (Get-RepositoryRemoteName $relative))
         if ($null -ne $remote) {
             Test-PublicObject $relative $objects[$hash] $hash
         } else {
@@ -320,7 +359,7 @@ try {
     }
     foreach ($ext in @('json', 'sig')) {
         $relative = "manifests/$TargetVersion.$ext"
-        $remote = Get-RemoteMeta ($RemoteRoot + '/' + $relative)
+        $remote = Get-RemoteMeta ($RemoteRoot + '/' + (Get-RepositoryRemoteName $relative))
         if ($null -eq $remote) {
             Publish-AndVerify $relative
         } else {
@@ -335,7 +374,7 @@ try {
         Assert-PublishedManifest $TargetVersion
         foreach ($ext in @('json', 'sig')) {
             $relative = "manifests/$FromVersion.$ext"
-            $remote = Get-RemoteMeta ($RemoteRoot + '/' + $relative)
+            $remote = Get-RemoteMeta ($RemoteRoot + '/' + (Get-RepositoryRemoteName $relative))
             $limit = if ($ext -eq 'json') { 1048576 } else { 8192 }
             if ($null -eq $remote -or -not (Test-RemoteEqualsLocal $relative $limit)) { Publish-AndVerify $relative }
         }

@@ -1,4 +1,12 @@
-# ArtemisOS 15
+# ArtemisOS 15 与 ArtemisOS 17
+
+**ArtemisOS 17 正式版 2.5.0** 使用 Rust 和 GPUI 构建多开工作台、单机窗口、设置、安装及卸载界面。覆盖安装前请停止所有实例。关闭工作台会停止工作台实例，最小化可保持运行，单机窗口独立关闭。[构建、关闭行为和验收记录](docs/history/desktop-gpui-2.5.0.md)
+
+公开仓库提供源码和版本说明。构建前在本机创建不入库的 `stage/update/server.txt`，写入单行 HTTPS 更新目录，以斜杠结尾。发布工具需要显式指定 `-PublicBase`，签名清单发布还需 `-Server` 指定同一站点的 HTTPS 源。账号与签名材料单独保管。
+
+**Android 15 1.3.0 与 Android 17 2.2.0。** 两版完整安装包都支持覆盖升级，保留原有应用、数据和设置。Windows 前端支持拖入 APK 安装，两版共用设置界面和内置更新 App。Artemis 相册支持高对比度显示、原生无障碍控件、全屏播放和按视频方向旋转。
+
+**1.2.0 本地候选。** Windows 运行时升级至 Google Android Emulator 37.3.10 Stable，继续使用 Android 15（API 35）镜像。自动渲染优先尝试硬件 Vulkan，已有的手动选择继续生效。[构建与验证](docs/history/release-1.2.0-stable-emulator.md)。
 
 **1.1.1 OTA 已发布：** 自定义前端新增 20／30／60 FPS 预设及 1–240 自定义帧率上限，默认上限 60；原生前端不受此设置控制。1.1.0→1.1.1 仅下载 300,805 字节，不更换镜像或运行时，保留应用和偏好。本次仅发布 OTA；本机原有 1.1.0 实例保留给用户自行测试升级。[使用与验收](docs/history/release-1.1.1-frame-rate.md)。
 
@@ -72,11 +80,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Publish-Update.p
 
 ## 本地构建
 
+### ArtemisOS 2.x
+
+2.1.0 使用 Windows x64 离线安装程序。安装完成后可直接启动，桌面和开始菜单快捷方式均指向 `ArtemisOS.exe`。默认按启动时所在显示器的可用区域和 DPI 选择 Android 分辨率。已有手动分辨率会保留，设置中可继续选择分辨率、性能档位、渲染后端、前端和帧率上限。
+
+使用 `tools\Build-Frontend.ps1` 编译桌面前端，将生成的 EXE 以 `ArtemisOS.exe` 放到应用构建目录。该目录还需包含 2.x 的 `version.ini`、`update\frontend` 下的运行库与素材及 Windows 更新组件。将经过验证的 Windows Emulator 37.1.10、Android 17 Google APIs x86_64 镜像、platform-tools 及许可文件保存在 SDK 构建目录。通过 `tools\preview20\Build-PreviewInstaller.ps1` 的 `-AppRoot` 和 `-PayloadRoot` 指定两个目录，构建全量安装包和 SHA-256 校验文件。
+
+2.x 默认安装到当前用户的独立目录。已使用 2.0.x 便携版的用户可以选择原便携版目录继续使用原实例数据。1.x 继续使用自己的安装目录和 Android 15 实例。
+
+两个版本的离线安装包共用 `tools\Build-GalleryApp.ps1` 生成的 `stage\update\frontend\guest\Gallery.apk`。首次在签名机上构建时使用 `-InitializeSigningKey`，以后继续使用该签名身份，否则 Android 无法覆盖升级相册。随包携带的 APK 在 Android 启动完成后离线安装，用户首次打开「Artemis 相册」时可选择媒体访问范围。
+
+### ArtemisOS 15（1.x）
+
 准备 Inno Setup 6、JDK、Android SDK Platform 35 和 Build Tools 35.0.0，并将完整的 Android Emulator、platform-tools 和 `android-35/google_apis/x86_64` 镜像放在 `stage\sdk\`。仓库不包含这些大型文件，可从已有安装或另行准备的 SDK 复制。请检查所使用 Google 组件的适用许可。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Initialize-Keys.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Build-UpdaterApp.ps1
+powershell.exe -NoProfile -File .\tools\Build-GalleryApp.ps1
 # 使用 Inno Setup 编译 installer.iss；老版 0.2.3 安装可使用 bootstrap.iss 构建更新组件安装包
 ```
 
@@ -99,6 +120,10 @@ $sha256 = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash.ToLowerInvar
 
 指定 `SparseImageSha256` 后，仅全新安装会尝试把经过校验的系统镜像转为 NTFS 稀疏文件，回收连续全零区域的实际磁盘占用，并在处理前后检查 SHA-256；文件逻辑长度与内容不变。安装时仍需先有足够空间解压完整镜像，完成优化后才回收空间。不支持 NTFS 稀疏文件或无法独占文件时会跳过优化；如果完整性无法确认，安装会终止，保留未完成标记，并阻止继续使用该目录安装。覆盖已有目录不会执行这一步。Windows 普通复制工具可能将稀疏文件重新展开。实现依据是微软的[稀疏文件操作说明](https://learn.microsoft.com/en-us/windows/win32/fileio/sparse-file-operations)；独立标准用户账户上的完整安装流程仍需复测。
 
-发布签名私钥和 Android 应用签名材料默认保存在当前用户的 `%LOCALAPPDATA%\ArtemisOS-Dev\signing\`，敏感内容使用当前 Windows 用户的 DPAPI 保护。它们不能提交到仓库；单纯复制 DPAPI 文件到其他电脑并不能保证解密。更换开发机前须通过安全方式迁移或备份密钥，否则无法为已安装客户端继续签发可信更新。`stage\update\trusted-key.xml` 是可公开的验证公钥。
+从 ArtemisOS 15 1.3.0 和 ArtemisOS 17 2.2.0 起，两版 OTA 共用同一个发布签名身份。签名工具默认读取当前用户的 `%LOCALAPPDATA%\ArtemisOS-Dev\release-signing-2026\`，公开验证公钥在 `stage\update\trusted-key.xml`。构建后应确认安装包携带的公钥和发布签名配对。发布差分之前，工具会检查来源版本和目标版本的公钥一致。
+
+Android 15 和 17 共用同一签名的更新 App。构建时运行 `tools/Build-UpdaterApp.ps1 -Android17 -OutputApk <应用目录>\update\ArtemisUpdate.apk`。这个构建选项保留先在 17 上部署的 Android 应用标识。两版都通过各自实例的 ADB 端口转发连接本机更新服务。签名工具从 `%LOCALAPPDATA%\ArtemisOS-Dev\preview-updater-signing\` 读取这项 APK 签名材料。
+
+敏感内容由当前 Windows 用户的 DPAPI 保护。更换开发机前应安全迁移可恢复的密钥备份，并在旧环境仍可用时验证恢复能力。
 
 `tests\updater-security.ps1` 为签名、版本、路径和中断恢复提供本机回归检查。`tests\bridge-disconnect.ps1` 使用隔离的临时安装和测试服务器检查下载时断开连接的行为，需要 Node.js 和本机签名密钥。实际运行中的模拟器数据存放在安装目录的 `data\`，不要复制进源码仓库。

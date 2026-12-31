@@ -1,4 +1,8 @@
-# ArtemisOS 本机 secure 显示服务（scrcpy 4.1 派生版）
+# ArtemisOS 本机测试显示服务
+
+Android 17 的 2.3.4-r2 使用 5.2 源码和同版 Windows 客户端，另加本目录的 Android 17 范围检查。测试服务限定镜像、启动标记、主显示器和交互会话。宿主端能看到合成测试页，禁止使用真实凭据。镜像检查用于防止误用，不提供对宿主机的保密保证。详情见 [多开工作台说明](../../docs/android17-multi-instance.md)。
+
+## Android 15（scrcpy 4.1 派生版）
 
 此目录提供专用 Android Java server 的源码补丁和新增源码。Windows 的官方
 scrcpy 4.1 C client、SDL/FFmpeg 和控制/视频协议不变。不是官方 scrcpy 新版本。
@@ -132,4 +136,4 @@ SDK、原始 tar 和已安装模拟器均不修改。
 ## 对应源码下载
 
 本版本专用源码与固定上游归档：
-https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/sources/ArtemisOS15-Secure-Display-Sources-1.0.9-r2.zip
+sources/ArtemisOS15-Secure-Display-Sources-1.0.9-r2.zip

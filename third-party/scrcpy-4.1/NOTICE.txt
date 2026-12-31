@@ -34,7 +34,7 @@ Corresponding sources and replacement rights
 --------------------------------------------
 Complete display sources, original build recipes and checksums are offered
 from the same public download location as the installer and OTA:
-https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/sources/ArtemisOS15-Display-Sources-1.0.6.zip
+sources/ArtemisOS15-Display-Sources-1.0.6.zip
 
 Relative to update/server.txt: sources/ArtemisOS15-Display-Sources-1.0.6.zip
 (preserve OpenList's ?d query). sources.json records its size and SHA-256.

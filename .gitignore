@@ -64,3 +64,9 @@ Thumbs.db
 *.tgz
 *.xz
 *.gz
+
+# Deployment-specific settings, machine-local tools and compiler output.
+/stage/update/server.txt
+/.codex/
+*.clixml
+**/target/

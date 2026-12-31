@@ -14,6 +14,9 @@ namespace ArtemisOS.Frontend
 {
     public static class CommandLine
     {
+        internal const int PreviewDefaultPort = 5584;
+        internal const int PreviewLastPort = 6498;
+
         // Windows CRT argv quoting. No command interpreter is involved.
         public static string Quote(string value)
         {
@@ -44,11 +47,19 @@ namespace ArtemisOS.Frontend
         }
         public static void ValidateSerial(string serial)
         {
+            ConsolePort(serial, false);
+        }
+
+        internal static int ConsolePort(string serial, bool preview)
+        {
             if (serial == null || !Regex.IsMatch(serial, @"\Aemulator-[0-9]{4}\z", RegexOptions.CultureInvariant))
                 throw new ArgumentException("无效的 ArtemisOS 设备编号。", "serial");
             int port = Int32.Parse(serial.Substring(9), CultureInfo.InvariantCulture);
-            if (port < 5554 || port > 5584 || (port & 1) != 0)
-                throw new ArgumentException("设备端口必须为 5554 至 5584 之间的偶数。", "serial");
+            int first = preview ? PreviewDefaultPort : 5554;
+            int last = preview ? PreviewLastPort : 5584;
+            if (port < first || port > last || (port & 1) != 0)
+                throw new ArgumentException("设备端口必须为 " + first + " 至 " + last + " 之间的偶数。", "serial");
+            return port;
         }
     }
 
@@ -199,11 +210,15 @@ namespace ArtemisOS.Frontend
         private readonly string serial;
         private readonly SemaphoreSlim queue = new SemaphoreSlim(1, 1);
         public Action BeforeCommand;
-        public DeviceClient(string adb, string serial)
+        public DeviceClient(string adb, string serial, bool preview = false)
         {
             if (String.IsNullOrWhiteSpace(adb)) throw new ArgumentException("缺少 ADB 路径。", "adb");
-            CommandLine.ValidateSerial(serial);
-            this.adb = Path.GetFullPath(adb); this.serial = serial;
+            this.adb = Path.GetFullPath(adb); this.serial = TransportSerial(serial, preview);
+        }
+        internal static string TransportSerial(string serial, bool preview)
+        {
+            int port = CommandLine.ConsolePort(serial, preview);
+            return preview ? "127.0.0.1:" + (port + 1).ToString(CultureInfo.InvariantCulture) : serial;
         }
         private string[] Scoped(string[] args)
         {
@@ -416,6 +431,15 @@ namespace ArtemisOS.Frontend
 
     public static class ViewerArguments
     {
+        // scrcpy 5.x includes the decoder name when the frame is GPU-backed.
+        internal static bool TryReadTextureSize(string line, out int width, out int height)
+        {
+            width = height = 0;
+            var match = Regex.Match(line ?? "", @"\bTexture(?: \((?:D3D11VA|VA-API|VideoToolbox)\))?:\s*([0-9]{1,5})x([0-9]{1,5})\b");
+            return match.Success && Int32.TryParse(match.Groups[1].Value, out width) &&
+                Int32.TryParse(match.Groups[2].Value, out height) && width > 0 && height > 0;
+        }
+
         public const int DefaultMaxFps = 60;
         public const int MaximumMaxFps = 240;
 
@@ -447,25 +471,37 @@ namespace ArtemisOS.Frontend
 
         public static string[] Build(string serial, string title, int maxFps)
         {
-            CommandLine.ValidateSerial(serial);
+            return Build(serial, title, maxFps, false);
+        }
+
+        internal static string[] Build(string serial, string title, int maxFps, bool preview, bool workspace = false)
+        {
+            string transport = DeviceClient.TransportSerial(serial, preview);
             if (String.IsNullOrWhiteSpace(title)) throw new ArgumentException("缺少窗口标题。", "title");
             if (maxFps < 1 || maxFps > MaximumMaxFps) throw new ArgumentOutOfRangeException("maxFps");
-            return new[] { "-s", serial, "--window-title=" + title, "--window-borderless", "--no-audio", "--video-codec=h264", "--video-encoder=c2.android.avc.encoder", "--max-size=1280", "--max-fps=" + maxFps.ToString(System.Globalization.CultureInfo.InvariantCulture), "--video-bit-rate=4M", "--render-driver=direct3d", "--pause-on-exit=false" };
+            var args = new List<string> { "-s", transport, "--window-title=" + title, "--window-borderless", "--no-audio", "--video-codec=h264", "--video-encoder=c2.android.avc.encoder", workspace ? "--max-size=1600" : "--max-size=1280", "--max-fps=" + maxFps.ToString(System.Globalization.CultureInfo.InvariantCulture), "--video-bit-rate=4M", "--render-driver=direct3d", "--pause-on-exit=false" };
+            if (preview) args.Add("--no-clipboard-autosync");
+            return args.ToArray();
         }
     }
 
     public sealed class FrontendPaths
     {
-        public readonly string Root, Adb, LaunchScript, ConfigureScript, ViewerExe, AssetsDir, RuntimeDir, LogsDir;
-        public FrontendPaths(string root)
+        public readonly string Root, Adb, LaunchScript, ConfigureScript, ViewerExe, AssetsDir, RuntimeDir, LogsDir, EmulatorDir;
+        public string EmulatorExe { get { return Path.Combine(EmulatorDir, "emulator.exe"); } }
+        public FrontendPaths(string root, bool preview = false, string home = null, bool embedded = false)
         {
             if (String.IsNullOrWhiteSpace(root)) throw new ArgumentException("缺少安装目录。", "root");
             Root = System.IO.Path.GetFullPath(root);
             if (Root.Length > System.IO.Path.GetPathRoot(Root).Length) Root = Root.TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
             Adb = System.IO.Path.Combine(Root, "sdk", "platform-tools", "adb.exe");
-            LaunchScript = System.IO.Path.Combine(Root, "launch.ps1"); ConfigureScript = System.IO.Path.Combine(Root, "configure.ps1");
+            LaunchScript = Path.Combine(Root, preview ? "Start-ArtemisOS20.ps1" : "launch.ps1");
+            ConfigureScript = Path.Combine(Root, preview ? "Configure-Preview.ps1" : "configure.ps1");
+            EmulatorDir = Path.Combine(Root, preview ? "preview" : "sdk", "emulator");
+            if (preview && embedded && Directory.Exists(Path.Combine(Root, "preview", "engine")))
+                EmulatorDir = Path.Combine(Root, "preview", "engine");
             ViewerExe = System.IO.Path.Combine(Root, "update", "frontend", "runtime", "scrcpy.exe"); AssetsDir = System.IO.Path.Combine(Root, "update", "frontend", "assets");
-            RuntimeDir = System.IO.Path.Combine(Root, "data", "runtime"); LogsDir = System.IO.Path.Combine(Root, "data", "logs", "frontend");
+            RuntimeDir = System.IO.Path.Combine(home ?? Root, "data", "runtime"); LogsDir = System.IO.Path.Combine(home ?? Root, "data", "logs", "frontend");
         }
         public string Version
         {

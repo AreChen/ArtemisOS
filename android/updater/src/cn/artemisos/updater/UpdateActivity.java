@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
@@ -50,8 +51,10 @@ public final class UpdateActivity extends Activity {
         int port = prefs.getInt("port", 0);
         if (!token.matches("[0-9a-f]{64}") || port < 1024 || port > 65535)
             throw new Exception("更新组件尚未就绪，请稍候或重启模拟器。");
+        String host = getPackageName().equals("cn.artemisos.updater.android17") ? "127.0.0.1" : "10.0.2.2";
         HttpURLConnection connection = (HttpURLConnection)
-            new URL("http://10.0.2.2:" + port + "/v1/" + action).openConnection();
+            new URL("http://" + host + ":" + port + "/v1/" + action).openConnection(Proxy.NO_PROXY);
+        connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(5000);
         // Installation may include a large image; the local bridge applies its
         // own network timeouts and can take longer while verifying file hashes.

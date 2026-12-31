@@ -122,8 +122,8 @@ $graphicsLabel.Text = '图形渲染：'
 $form.Controls.Add($graphicsLabel)
 
 $graphicsModes = @(
-    @{ Key = 'auto'; Text = '自动选择（根据电脑和驱动选择）' },
-    @{ Key = 'host'; Text = '硬件 OpenGL（默认，依赖显卡驱动）' },
+    @{ Key = 'auto'; Text = '自动选择（默认，优先尝试硬件 Vulkan）' },
+    @{ Key = 'host'; Text = '硬件 OpenGL（依赖显卡驱动）' },
     @{ Key = 'vulkan'; Text = '硬件 Vulkan（ANGLE，实验，仅 OpenGL ES）' },
     @{ Key = 'vulkan_intel'; Text = 'Intel 显卡 Vulkan（按 PCI 厂商识别，实验）' },
     @{ Key = 'vulkan_amd'; Text = 'AMD 显卡 Vulkan（集显 / 独显，实验）' },

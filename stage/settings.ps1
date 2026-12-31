@@ -75,7 +75,7 @@ function Get-ArtemisPreferences {
     $cleanup = if ($values['cleanup'] -in @('0', '1')) { $values['cleanup'] } else { '1' }
     $videoCompat = if ($values['video_compat'] -in @('0', '1')) { $values['video_compat'] } else { '1' }
     $carrier = if ($values['carrier'] -in @('mobile', 'telecom', 'unicom')) { $values['carrier'] } else { 'mobile' }
-    $graphics = if ($values['graphics'] -in @('auto', 'host', 'vulkan', 'vulkan_intel', 'vulkan_amd', 'software', 'swiftshader', 'swangle', 'lavapipe')) { $values['graphics'] } else { 'host' }
+    $graphics = if ($values['graphics'] -in @('auto', 'host', 'vulkan', 'vulkan_intel', 'vulkan_amd', 'software', 'swiftshader', 'swangle', 'lavapipe')) { $values['graphics'] } else { 'auto' }
     $graphicsDevice = if (Test-ArtemisGraphicsDeviceId $values['graphics_device']) { $values['graphics_device'] } else { '' }
     $resolution = if ($values['resolution'] -in @('720p', '900p', '1080p', '720x1280', '1080x1920', '1280x720', '1920x1080')) { $values['resolution'] } else { '720p' }
     $frontend = if ($values['frontend'] -in @('artemis', 'native')) { $values['frontend'] } else { 'artemis' }
@@ -83,9 +83,10 @@ function Get-ArtemisPreferences {
     return [pscustomobject]@{ Profile = $profile; Cleanup = $cleanup; VideoCompat = $videoCompat; Carrier = $carrier; Graphics = $graphics; Resolution = $resolution; Frontend = $frontend; GraphicsDevice = $graphicsDevice; MaxFps = $maxFps }
 }
 
-function Write-ArtemisPreferences([string]$Profile, [string]$Cleanup, [string]$VideoCompat, [string]$Carrier = 'mobile', [string]$Graphics = 'host', [string]$Resolution = '720p', [string]$Frontend, [string]$GraphicsDevice, [string]$MaxFps) {
+function Write-ArtemisPreferences([string]$Profile, [string]$Cleanup, [string]$VideoCompat, [string]$Carrier = 'mobile', [string]$Graphics, [string]$Resolution = '720p', [string]$Frontend, [string]$GraphicsDevice, [string]$MaxFps) {
     # Older positional callers change only their existing fields; they must not
     # reset a native-window choice made by a newer configuration UI.
+    if (-not $PSBoundParameters.ContainsKey('Graphics')) { $Graphics = (Get-ArtemisPreferences).Graphics }
     if (-not $PSBoundParameters.ContainsKey('Frontend')) { $Frontend = (Get-ArtemisPreferences).Frontend }
     if (-not $PSBoundParameters.ContainsKey('GraphicsDevice')) { $GraphicsDevice = (Get-ArtemisPreferences).GraphicsDevice }
     if (-not $PSBoundParameters.ContainsKey('MaxFps')) { $MaxFps = [string](Get-ArtemisPreferences).MaxFps }
@@ -137,6 +138,23 @@ function Test-ArtemisGraphicsDeviceName([string]$Name) {
 
 function Test-ArtemisGraphicsDeviceId([string]$Id) {
     return ($Id.Length -le 512 -and $Id -match '^PCI\\VEN_(?:1002|8086)(?:&|$)' -and $Id -notmatch '[^a-zA-Z0-9_\\&.+-]')
+}
+
+function Get-ArtemisGraphicsCandidates([string]$Renderer, [object[]]$VideoControllers) {
+    if ($Renderer -ne 'auto') { return $Renderer }
+    if (-not $PSBoundParameters.ContainsKey('VideoControllers')) {
+        try { $VideoControllers = @(Get-CimInstance Win32_VideoController -ErrorAction Stop) }
+        catch { $VideoControllers = @() }
+    }
+    $adapter = $VideoControllers | Where-Object {
+        $_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -match '^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(?:&|$)' -and
+        (Test-ArtemisGraphicsDeviceName ([string]$_.Name)) -and $_.Name -notmatch 'Microsoft Basic (Display|Render)'
+    } | Select-Object -First 1
+    # Let ANGLE choose a Vulkan-capable adapter on mixed-GPU systems. The
+    # launcher checks the selected renderer before accepting this attempt.
+    if ($adapter) { 'vulkan' }
+    'host'
+    'swangle'
 }
 
 function Get-ArtemisVulkanDevices([string]$Renderer, [object[]]$VideoControllers) {
@@ -200,8 +218,9 @@ function Get-ArtemisGraphicsEnvironment([string]$Renderer, [string]$EmulatorRoot
     try {
         $manifestPath = Join-Path $EmulatorRoot 'modern-vulkan.json'
         $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+        $expectedBuild = @{ '37.3.9' = '16863232'; '37.3.10' = '16970787' }[[string]$manifest.runtimeVersion]
         if ($manifest.schemaVersion -ne 1 -or $manifest.provider -cne 'angle-swiftshader-vulkan' -or
-            $manifest.runtimeVersion -cne '37.3.9' -or $manifest.runtimeBuild -cne '16863232' -or
+            -not $expectedBuild -or $manifest.runtimeBuild -cne $expectedBuild -or
             $manifest.glesProvider -cne 'lib64/gles_swiftshader' -or
             $manifest.vulkanIcd -cne 'lib64/vulkan/vk_swiftshader_icd.json') { throw 'Unsupported provider manifest.' }
         foreach ($relative in @('lib64\gles_swiftshader\libEGL.dll', 'lib64\gles_swiftshader\libGLESv2.dll',
@@ -210,10 +229,12 @@ function Get-ArtemisGraphicsEnvironment([string]$Renderer, [string]$EmulatorRoot
             'lib64\vulkan\vk_swiftshader.dll', 'lib64\vulkan\vk_swiftshader_icd.json')) {
             if (-not (Test-Path -LiteralPath (Join-Path $EmulatorRoot $relative) -PathType Leaf)) { throw 'Missing provider file.' }
         }
-        if ($Renderer -in @('vulkan', 'vulkan_intel', 'vulkan_amd')) {
-            $properties = [IO.File]::ReadAllText((Join-Path $EmulatorRoot 'source.properties'))
-            if ($properties -notmatch '(?m)^Pkg\.Revision=37\.3\.9\r?$' -or
-                $properties -notmatch '(?m)^Pkg\.BuildId=16863232\r?$') { throw 'Unvalidated hardware Vulkan runtime.' }
+        $properties = [IO.File]::ReadAllText((Join-Path $EmulatorRoot 'source.properties'))
+        if ($properties -cnotmatch ('(?m)^Pkg\.Revision=' + [regex]::Escape($manifest.runtimeVersion) + '\r?$') -or
+            $properties -cnotmatch ('(?m)^Pkg\.BuildId=' + $expectedBuild + '\r?$') -or
+            [regex]::Matches($properties, '(?m)^Pkg\.Revision=').Count -ne 1 -or
+            [regex]::Matches($properties, '(?m)^Pkg\.BuildId=').Count -ne 1) {
+            throw 'Unvalidated Vulkan runtime.'
         }
     } catch {
         throw 'ANGLE/Vulkan 渲染组件不完整或版本不匹配，请重新安装完整的 ArtemisOS 版本。'
@@ -275,10 +296,14 @@ function Get-ArtemisGraphicsRuntime([string]$Renderer) {
     return [pscustomobject]@{ GpuMode = $Renderer; DisabledFeatures = @() }
 }
 
+function Test-ArtemisHardwareVulkanDescription([string]$Description) {
+    return ($Description -match 'ANGLE.*Vulkan' -and
+        $Description -notmatch 'SwiftShader|Subzero|llvmpipe|lavapipe|Microsoft Basic Render|\bCPU\b|software')
+}
+
 function Assert-ArtemisHardwareVulkanRenderer([string]$SurfaceFlinger, [string]$ExpectedDevice = '') {
     $gles = @($SurfaceFlinger -split '\r?\n' | Where-Object { $_ -match '^GLES:' }) -join "`n"
-    if ($gles -notmatch 'ANGLE.*Vulkan' -or
-        $gles -match '(?i)SwiftShader|Subzero|llvmpipe|lavapipe|Microsoft Basic Render|\bCPU\b|software') {
+    if (-not (Test-ArtemisHardwareVulkanDescription $gles)) {
         throw '硬件 Vulkan 未生效。请更新显卡驱动，或在配置中选择“硬件 OpenGL”。当前设备不支持时请手动选择软件渲染。'
     }
     if ($ExpectedDevice) {
@@ -301,14 +326,15 @@ function Test-ArtemisEmulatorOwnership($Process, [string]$InstallRoot, [int]$Exp
     } catch { return $false }
 }
 
-function New-ArtemisSimProfile([string]$Carrier) {
+function New-ArtemisSimProfile([string]$Carrier, [string]$ImagePath = '') {
     $numeric = switch ($Carrier) {
         'mobile' { '46000' }
         'telecom' { '46003' }
         'unicom' { '46001' }
         default { throw '无效的模拟运营商。' }
     }
-    $modemRoot = Join-Path $PSScriptRoot 'sdk\system-images\android-35\google_apis\x86_64\data\misc\modem_simulator'
+    if (!$ImagePath) { $ImagePath = Join-Path $PSScriptRoot 'sdk\system-images\android-35\google_apis\x86_64' }
+    $modemRoot = Join-Path $ImagePath 'data\misc\modem_simulator'
     $template = Join-Path $modemRoot 'iccprofile_for_sim0.xml'
     $operators = Join-Path $modemRoot 'etc\modem_simulator\files\numeric_operator.xml'
     if (-not (Test-Path -LiteralPath $template -PathType Leaf) -or -not (Test-Path -LiteralPath $operators -PathType Leaf)) {

@@ -1,10 +1,15 @@
 ﻿param(
     [switch]$Launch,
-    [ValidateSet('auto','swiftshader')][string]$Graphics = 'auto'
+    [ValidateSet('auto','swiftshader')][string]$Graphics = 'auto',
+    [switch]$Preview
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $root = Split-Path -Parent $PSScriptRoot
+if ($Preview -and (Split-Path -Leaf $PSScriptRoot) -ieq 'frontend') {
+    # Older preview builds can receive this recovery script under update\frontend.
+    $root = Split-Path -Parent $root
+}
 $pending = Join-Path $root 'data\update\pending'
 $flag = Join-Path $pending 'applying.flag'
 $journalPath = Join-Path $pending 'transaction.json'
@@ -47,9 +52,19 @@ function Get-RecoveryTarget([string]$Relative) {
         @($segments | Where-Object { $_ -in @('', '.', '..') -or $_.EndsWith('.') -or $_ -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)' }).Count -gt 0) {
         throw '恢复记录包含无效的文件路径。'
     }
-    if (-not ($Relative -in $rootFiles -or
+    $allowed = $Relative -in $rootFiles -or
         ($Relative -match '^update/[A-Za-z0-9._/-]+$' -and $Relative -notin @('update/recovery.ps1','update/trusted-key.xml','update/server.txt')) -or
-        $Relative -match '^sdk/[A-Za-z0-9._/-]+$')) { throw '恢复记录包含不允许的路径。' }
+        $Relative -match '^sdk/[A-Za-z0-9._/-]+$'
+    if ($Preview) {
+        $allowed = $Relative -in @('version.ini','ArtemisOS.exe','Start-Preview.cmd','Start-Preview.vbs','Start-ArtemisOS20.ps1','Install-Preview.ps1',
+            'Offline-Preview-README.txt','Configure-Preview.cmd','Configure-Preview.ps1','Preview-Settings.ps1','Preview-Graphics.ps1',
+            'Preview-Guest.ps1','settings.ps1','ArtemisOS15.ico','ArtemisPreviewProcess.dll','update/core.ps1','update/apply.ps1','update/windows-update.ps1','update/Check-Update.cmd','update/ArtemisGallery.apk') -or
+            $Relative -in @('update/bridge.ps1','update/ArtemisUpdate.apk') -or
+            $Relative -match '^update/frontend/[A-Za-z0-9._/-]+$' -or
+            $Relative -match '^preview/(?:engine|emulator)/[A-Za-z0-9._/-]+$' -or
+            $Relative -match '^sdk/system-images/android-37\.0/google_apis/x86_64/(?:system\.img|vendor\.img|ramdisk\.img|kernel-ranchu|source\.properties|advancedFeatures\.ini|build\.prop|kernel_cmdline\.txt|NOTICE\.txt|VerifiedBootParams\.textproto)$'
+    }
+    if (-not $allowed) { throw '恢复记录包含不允许的路径。' }
     $prefix = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
     $target = [IO.Path]::GetFullPath((Join-Path $root ($Relative.Replace('/', '\'))))
     if (-not $target.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw '恢复路径超出安装目录。' }
@@ -86,9 +101,21 @@ if (Test-Path -LiteralPath $flag -PathType Leaf) {
             }
         }
     }
+    if ($Preview) {
+        $installPrefix = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+        $filter = "Name='ArtemisOS.exe' OR Name='ArtemisFrontend.exe' OR Name='scrcpy.exe' OR Name='emulator.exe' OR Name='qemu-system-x86_64.exe' OR Name='qemu-system-x86_64-headless.exe'"
+        foreach ($process in @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)) {
+            if ([string]::IsNullOrWhiteSpace([string]$process.ExecutablePath) -or
+                [IO.Path]::GetFullPath($process.ExecutablePath).StartsWith($installPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+                throw '请先关闭此安装目录的工作台和全部实例，再恢复更新。'
+            }
+        }
+    }
     foreach ($entry in $entries) {
         $target = Get-RecoveryTarget $entry.path
         if ($entry.existed) {
+            if ((Test-Path -LiteralPath $target -PathType Leaf) -and
+                (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -eq $entry.sha256) { continue }
             Assert-RecoveryPathSafe (Join-Path $pending $entry.backup)
             [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
             $temp = $target + '.artemis-' + [Guid]::NewGuid().ToString('N') + '.tmp'

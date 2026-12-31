@@ -28,6 +28,7 @@ try {
     }
     $manifest = @{schemaVersion=1;runtimeVersion='37.3.9';runtimeBuild='16863232';provider='angle-swiftshader-vulkan';glesProvider='lib64/gles_swiftshader';vulkanIcd='lib64/vulkan/vk_swiftshader_icd.json'}
     [IO.File]::WriteAllText((Join-Path $fixture 'modern-vulkan.json'), ($manifest | ConvertTo-Json), [Text.Encoding]::UTF8)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'source.properties'), @('Pkg.Revision=37.3.9','Pkg.BuildId=16863232'), [Text.Encoding]::ASCII)
     foreach ($mode in @('auto', 'lavapipe')) {
         $environment = Get-ArtemisGraphicsEnvironment $mode $fixture
         Assert ($environment['ANGLE_DEFAULT_PLATFORM'] -ceq 'swiftshader') 'Automatic GLES fallback could select hardware ANGLE.'

@@ -32,7 +32,7 @@ $Backup = [IO.Path]::GetFullPath($Backup)
 $BaseRoot = [IO.Path]::GetFullPath($BaseRoot)
 $TargetRoot = [IO.Path]::GetFullPath($TargetRoot)
 $serverBase = Get-UpdateBaseUri $BaseRoot
-if ($serverBase.Scheme -cne 'https' -or $serverBase.Host -cne 'cloudx.playones.com' -or
+if ($serverBase.Scheme -cne 'https' -or $serverBase.Host -cne 'updates.example.invalid' -or
     $serverBase.Query -cne '?d' -or $serverBase.UserInfo -or $serverBase.Fragment -or
     $serverBase.AbsolutePath -cnotmatch '^/sd/([A-Za-z0-9_-]+)/$') {
     throw 'Unexpected configured update endpoint.'
@@ -241,7 +241,7 @@ try {
     $login = $null
     $me = Invoke-OpenListJson 'GET' '/api/me' $null $true
     if ($me.code -ne 200 -or $me.data.disabled -or [int]$me.data.role -ne 0 -or
-        $me.data.base_path -cne '/CLOUD/Footage/EAPIL/Artemis' -or ([int]$me.data.permission -band 8) -eq 0) {
+        $me.data.base_path -cne '/example/Artemis' -or ([int]$me.data.permission -band 8) -eq 0) {
         throw 'Unexpected publishing account.'
     }
     $share = Invoke-OpenListJson 'GET' ('/api/share/get?id=' + [Uri]::EscapeDataString($shareId)) $null $true

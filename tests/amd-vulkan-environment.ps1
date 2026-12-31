@@ -55,7 +55,7 @@ try {
         $bad = Adapter $badName $apuId
         Assert (@(Get-ArtemisVulkanDevices -Renderer vulkan_amd -VideoControllers @($bad)).Count -eq 0) 'An unsafe adapter name reached the launch selector.'
     }
-    Assert ((Get-ArtemisPreferences).Graphics -ceq 'host') 'AMD support changed the default renderer.'
+    Assert ((Get-ArtemisPreferences).Graphics -ceq 'auto') 'The default does not use automatic graphics selection.'
     Write-ArtemisPreferences 'medium' '0' '1' 'unicom' 'vulkan_amd' '1080p' 'native' $apuId
     [IO.File]::AppendAllText($script:ArtemisPreferencesPath, "future_key=keep=all`n", [Text.UTF8Encoding]::new($false))
     & (Join-Path $fixture 'configure.ps1') -NoGui -SetGraphics vulkan_amd -SetGraphicsDevice $apuId

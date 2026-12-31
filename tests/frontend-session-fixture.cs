@@ -46,6 +46,24 @@ namespace ArtemisOS.Frontend
                 session.ViewerReady += delegate { Interlocked.Increment(ref connected); };
                 session.StatusChanged += delegate(string title, string detail) { File.AppendAllText(Path.Combine(Root,"status.log"),title+" "+detail+Environment.NewLine); };
                 Task startup = session.StartAsync();
+                if (scenario == "launcher-exits-during-init" || scenario == "launcher-exits-then-init-fails") {
+                    bool initializationFails = scenario == "launcher-exits-then-init-fails";
+                    await FinishInitializationAfterLauncherExit(session, startup, initializationFails);
+                    await Within(startup, 30000, "startup after launcher exit");
+                    if (initializationFails) {
+                        Assert(!session.Ready && connected == 0 && ReadLastLog().Contains("Fixture delayed initialization failed."),
+                            "Delayed failure should reach the frontend without attaching a viewer.");
+                        await Within(session.StopAsync(), 15000, "close after delayed initialization failure");
+                        return;
+                    }
+                }
+                if (scenario == "launcher-exits-without-receipt") {
+                    await Within(startup, 10000, "missing startup receipt");
+                    Assert(!session.Ready && connected == 0 && ReadLastLog().Contains("Android 启动器已退出，未创建会话。"),
+                        "An exited launcher without a receipt should produce the original startup error.");
+                    await Within(session.StopAsync(), 15000, "close after missing receipt");
+                    return;
+                }
                 if (scenario == "cancel-before-receipt" || scenario == "cancel-before-backend") {
                     await WaitFile(scenario == "cancel-before-receipt" ? "emulator.pid" : "launch.marker");
                     await session.StopAsync();
@@ -183,6 +201,29 @@ namespace ArtemisOS.Frontend
             }
         }
 
+        private static async Task FinishInitializationAfterLauncherExit(FrontendSession session, Task startup, bool fail)
+        {
+            await WaitFile("launch.marker");
+            var field = typeof(FrontendSession).GetField("launcher", BindingFlags.Instance | BindingFlags.NonPublic);
+            var launcher = (Process)field.GetValue(session);
+            Assert(await Task.Run(() => launcher.WaitForExit(10000)), "The launcher should exit before initialization has finished.");
+
+            string[] receipts = Directory.GetFiles(Path.Combine(Root, "data/runtime"), "*.json");
+            Assert(receipts.Length == 1, "Launcher should have created one startup receipt.");
+            string receipt = receipts[0];
+            var serializer = new JavaScriptSerializer();
+            var data = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(receipt));
+            Assert((string)data["state"] == "starting", "The receipt must still be starting after the launcher exits.");
+            Assert(await Task.WhenAny(startup, Task.Delay(1800)) != startup,
+                "Frontend must wait for initialization after launcher exit: " + ReadLastLog());
+
+            data["state"] = fail ? "failed" : "ready";
+            data["error"] = fail ? "Fixture delayed initialization failed." : "";
+            string temporary = receipt + ".test-replacement";
+            File.WriteAllText(temporary, serializer.Serialize(data));
+            File.Replace(temporary, receipt, null);
+        }
+
         private static void Prepare(string scenario)
         {
             Directory.CreateDirectory(Root);
@@ -198,12 +239,15 @@ namespace ArtemisOS.Frontend
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 [IO.File]::WriteAllText((Join-Path $root 'launch.marker'),'started')
-if((Get-Content -LiteralPath (Join-Path $root 'scenario.txt') -Raw) -eq 'cancel-before-backend'){Start-Sleep -Milliseconds 2000}
+$scenario=Get-Content -LiteralPath (Join-Path $root 'scenario.txt') -Raw
+if($scenario -eq 'launcher-exits-without-receipt'){return}
+if($scenario -eq 'cancel-before-backend'){Start-Sleep -Milliseconds 2000}
 $p=Start-Process -FilePath (Join-Path $root 'sdk\emulator\emulator.exe') -ArgumentList @('-port',$Port,'-fixture-root',('""'+$root+'""')) -PassThru -WindowStyle Hidden
 while(-not (Test-Path -LiteralPath (Join-Path $root 'qemu.pid'))){ Start-Sleep -Milliseconds 20 }
-if((Get-Content -LiteralPath (Join-Path $root 'scenario.txt') -Raw) -eq 'cancel-before-receipt'){Start-Sleep -Milliseconds 2000}
+if($scenario -eq 'cancel-before-receipt'){Start-Sleep -Milliseconds 2000}
 $data=@{schemaVersion=1;sessionId=$SessionId;installRoot=$root;serial=('emulator-'+$Port);emulatorPid=$p.Id;emulatorStartTimeUtcTicks=($p.StartTime.ToUniversalTime().Ticks.ToString());frontendPid=$FrontendPid;frontendStartTimeUtcTicks=$FrontendStartTimeUtcTicks;state='ready';actualRenderer='Intel fixture Vulkan';error=''}
-if((Get-Content -LiteralPath (Join-Path $root 'scenario.txt') -Raw) -eq 'failed-backend-crashed'){
+if($scenario -in 'launcher-exits-during-init','launcher-exits-then-init-fails'){$data.state='starting'}
+if($scenario -eq 'failed-backend-crashed'){
     [IO.File]::WriteAllText((Join-Path $root 'stop.marker'),'stop')
     if(-not $p.WaitForExit(3000)){throw 'Fixture backend exit timed out.'}
     $data.state='failed';$data.error='Fixture failed initialization and backend exited.'

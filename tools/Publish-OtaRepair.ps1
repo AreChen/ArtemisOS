@@ -19,7 +19,7 @@ $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInva
 $length = (Get-Item -LiteralPath $filePath).Length
 if ($length -le 0 -or $length -gt 10485760) { throw 'Unexpected repair executable size.' }
 $base = Get-UpdateBaseUri $InstallRoot
-if ($base.Scheme -cne 'https' -or $base.Host -cne 'cloudx.playones.com' -or $base.Query -cne '?d' -or
+if ($base.Scheme -cne 'https' -or $base.Host -cne 'updates.example.invalid' -or $base.Query -cne '?d' -or
     $base.AbsolutePath -cnotmatch '^/sd/([A-Za-z0-9_-]+)/$') { throw 'Unexpected update share.' }
 $shareId = $Matches[1]
 $origin = $base.GetLeftPart([UriPartial]::Authority)

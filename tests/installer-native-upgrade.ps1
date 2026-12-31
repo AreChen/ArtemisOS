@@ -1,6 +1,6 @@
 ﻿<# Real Inno Setup integration test, unique registration and tiny payload only.
    No production instance, real SDK, credentials or Android data are touched. #>
-param([string]$Iscc = (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),[switch]$LegacyIdentity)
+param([string]$Iscc = (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),[switch]$LegacyIdentity,[switch]$StaleReleaseOnly)
 $ErrorActionPreference = 'Stop'
 foreach ($module in @('Microsoft.PowerShell.Utility','Microsoft.PowerShell.Management','Microsoft.PowerShell.Security')) {
     Import-Module (Join-Path $PSHOME ('Modules\'+$module+'\'+$module+'.psd1')) -ErrorAction Stop
@@ -18,6 +18,10 @@ $staleId='ArtemisNativeUpgrade-S-'+$token
 $staleRegistration='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\'+$staleId+'_is1'
 $activeAliasRoot=Join-Path $root 'other existing installation'
 $staleMissingRoot=Join-Path $root 'missing retired installation'
+$staleReleaseRoot=Join-Path $root 'missing release installation'
+$staleFreshTarget=Join-Path $root 'fresh with stale registration'
+$staleDefaultTarget=$staleReleaseRoot+'-New'
+$lateTarget=Join-Path $root 'fresh with late registration'
 $installed = Join-Path $root 'installed with spaces'
 $results = [Collections.Generic.List[object]]::new()
 $rtk = (Get-Command rtk.exe -ErrorAction Stop).Source
@@ -44,7 +48,7 @@ function Assert([bool]$Condition,[string]$Message) {
 }
 function Run-Setup([string]$Executable,[string[]]$Arguments,[string]$Name) {
     $parameters = @('proxy',('"'+$Executable+'"'),'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('"/LOG='+$root+'\'+$Name+'.log"'))
-    $parameters += @($Arguments | ForEach-Object {'"'+$_+'"'})
+    $parameters += @($Arguments | ForEach-Object {if($_ -match '\s'){'"'+$_+'"'}else{$_}})
     $process = Start-Process -FilePath $rtk -ArgumentList $parameters -PassThru -WindowStyle Hidden
     if (-not $process.WaitForExit(60000)) {
         # Limit termination to this fixture's own descendants.
@@ -85,10 +89,10 @@ function Compile([string]$Version,[string]$Name,[string]$Identity=$id,[string]$A
         if($hasUpgrade){$line+='; Check: NeedsManagedFile'}
         $fileLines.Add($line)
     }
-    $server=Join-Path $build 'server.txt';Write-File $server "https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/`r`n"
+    $server=Join-Path $build 'stage\update\server.txt';Write-File $server "https://updates.example.invalid/d/example/Artemis/ota/`r`n"
     $fileLines.Add('Source: "'+$server+'"; DestDir: "{app}\update"; Flags: onlyifdoesntexist')
     [IO.File]::WriteAllText((Join-Path $build 'payload.ini'),($manifest -join "`r`n"),[Text.UTF8Encoding]::new($true))
-    $text=$source
+    $text=$source.Replace('{localappdata}\{#ReleaseDefaultDirName}', $staleReleaseRoot)
     $text=$text.Replace('MessagesFile: "ChineseSimplified.isl"','MessagesFile: "'+(Join-Path $project 'ChineseSimplified.isl')+'"')
     foreach($include in @('InstallerOtaConfig.iss','InstallerUpgrade.iss')) {
         $text=$text.Replace('#include "tools\'+$include+'"','#include "'+(Join-Path $frozenInputs ('tools\'+$include))+'"')
@@ -99,6 +103,18 @@ function Compile([string]$Version,[string]$Name,[string]$Identity=$id,[string]$A
     $text=[regex]::Replace($text,'(?m)^OutputDir=.*$','OutputDir='+$build)
     $text=[regex]::Replace($text,'(?m)^OutputBaseFilename=.*$','OutputBaseFilename='+$Name)
     $text=[regex]::Replace($text,'(?<!Suppressible)MsgBox\(([^\r\n]*?), (mbError|mbCriticalError), MB_OK\)','SuppressibleMsgBox($1, $2, MB_OK, IDOK)')
+    $text=[regex]::Replace($text,'(?m)^function PrepareToInstall\(var NeedsRestart: Boolean\): String;\r?\nbegin\r?\n', {
+        param($match)
+        $match.Value + @"
+  if ExpandConstant('{param:FIXTURELATEREGISTRATION|0}') = '1' then
+    RegWriteStringValue(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ReleaseAppId}_is1',
+      'InstallLocation', '$staleReleaseRoot');
+  if ExpandConstant('{param:FIXTUREAPPEAREDDIRECTORY|0}') = '1' then
+    ForceDirectories('$staleReleaseRoot');
+
+"@
+    })
+    $text='#define RetiredShareHash "f97d117242464dfadb1f25df550fad8c434a53e368758708d0b0c51955b48ca9"'+[Environment]::NewLine+$text
     $iss=Join-Path $build 'fixture.iss';Write-File $iss $text
     $compilerArgs=@('proxy',$Iscc,'/Qp','/DPackageCompression=none','/DUpgradeTestFixture=1',('/DReleaseAppId='+$Identity),('/DReleaseShortcutName='+$id),('/DReleaseDefaultDirName='+$id),('/DVersionSource='+$build+'\payload\version.ini'),('/DPayloadManifest='+$build+'\payload.ini'))
     if($Alias){$compilerArgs+=('/DUpgradeLegacyTestId='+$Alias)}
@@ -155,10 +171,60 @@ function Assert-BusyLocks([string]$Installer) {
         finally {$mutex.ReleaseMutex();$mutex.Dispose()}
     }
 }
+function Assert-FreshWithStaleRelease([string]$Installer) {
+    Assert (-not (Test-Path -LiteralPath $newRegistration)) 'stale release fixture starts without a registration'
+    Assert (-not (Test-Path -LiteralPath $staleReleaseRoot)) 'stale release registration points to a genuinely absent directory'
+    New-Item -Path $newRegistration -Force | Out-Null
+    New-ItemProperty -LiteralPath $newRegistration -Name InstallLocation -Value $staleReleaseRoot -PropertyType String | Out-Null
+    New-ItemProperty -LiteralPath $newRegistration -Name DisplayVersion -Value '1.1.0' -PropertyType String | Out-Null
+    New-ItemProperty -LiteralPath $newRegistration -Name FixtureValue -Value 'untouched old registration' -PropertyType String | Out-Null
+    $status=Run-Setup $Installer @('/DIR='+$staleFreshTarget) 'fresh-with-stale-release'
+    if($status -ne 0){
+        $log=Get-Content -LiteralPath (Join-Path $root 'fresh-with-stale-release.log') -Raw
+        if($log.Contains('安装状态已改变，请关闭并重新运行安装包以识别原目录。')){
+            Write-Host 'REPRODUCED: release registration for a missing directory triggers the reported state-change message.'
+        }
+    }
+    Assert ($status -eq 0) ('unchanged stale release registration allows fresh install (exit '+$status+')')
+    Assert (-not (Test-Path -LiteralPath $staleReleaseRoot)) 'fresh install leaves the stale installation directory untouched'
+    Assert ((Get-ItemProperty -LiteralPath $newRegistration).InstallLocation.TrimEnd('\') -ieq $staleFreshTarget) 'fresh install records the chosen new directory'
+    Assert ((Run-Setup (Join-Path $staleFreshTarget 'unins000.exe') @() 'fresh-stale-release-uninstall') -eq 0) 'new installation can be uninstalled normally'
+    Assert (-not (Test-Path -LiteralPath $newRegistration)) 'new uninstaller removes its release registration'
+
+    $changed='安装状态已改变，请关闭并重新运行安装包以识别原目录。'
+    Assert ((Run-Setup $Installer @(('/DIR='+$lateTarget), '/FIXTURELATEREGISTRATION=1') 'late-registration') -ne 0) 'new registration appearing after discovery still prevents fresh install'
+    Assert ((Get-Content -LiteralPath (Join-Path $root 'late-registration.log') -Raw).Contains($changed)) 'late registration uses the state-change message'
+    Assert (-not (Test-Path -LiteralPath $lateTarget)) 'late registration prevents any files at the chosen destination'
+    New-ItemProperty -LiteralPath $newRegistration -Name DisplayVersion -Value '1.1.0' -PropertyType String | Out-Null
+    New-ItemProperty -LiteralPath $newRegistration -Name FixtureValue -Value 'untouched old registration' -PropertyType String | Out-Null
+    $oldRegistry=Get-RegistrySnapshot $id
+    Assert ((Run-Setup $Installer @(('/DIR='+$lateTarget), '/FIXTUREAPPEAREDDIRECTORY=1') 'late-directory') -ne 0) 'a previously absent directory appearing during setup still prevents fresh install'
+    Assert ((Get-Content -LiteralPath (Join-Path $root 'late-directory.log') -Raw).Contains($changed)) 'reappearing directory uses the state-change message'
+    Assert-RegistrySnapshot $oldRegistry $id 'directory reappeared before installation'
+
+    $oldData=Join-Path $staleReleaseRoot 'data\avd\ArtemisOS_15.avd\userdata-qemu.img'
+    Write-File $oldData 'fixture surviving Android user bytes'
+    Write-File (Join-Path $staleReleaseRoot 'version.ini') "[ArtemisOS]`r`nVersion=1.1.0`r`n"
+    $hash=(Get-FileHash -LiteralPath $oldData).Hash
+    Assert ((Run-Setup $Installer @('/DIR='+$staleReleaseRoot) 'old-directory-protected') -ne 0) 'fresh setup rejects the old directory when user data survives'
+    Assert ((Run-Setup $Installer @('/DIR='+(Join-Path $staleReleaseRoot 'nested')) 'nested-directory-protected') -ne 0) 'fresh setup rejects a new subdirectory inside the old installation'
+    Assert-RegistrySnapshot $oldRegistry $id 'refused destination'
+    Assert ((Get-FileHash -LiteralPath $oldData).Hash -ceq $hash) 'refused destinations preserve existing Android user data'
+    Assert ((Run-Setup $Installer @() 'removed-runtime-default-sibling') -eq 0) 'removed runtime permits a fresh install in a default sibling directory'
+    Assert ((Get-ItemProperty -LiteralPath $newRegistration).InstallLocation.TrimEnd('\') -ieq $staleDefaultTarget) 'default installation does not reuse the directory containing old user data'
+    Assert ((Get-FileHash -LiteralPath $oldData).Hash -ceq $hash) 'successful fresh install preserves old Android user data'
+    Assert ((Run-Setup (Join-Path $staleDefaultTarget 'unins000.exe') @() 'removed-runtime-uninstall') -eq 0) 'fresh sibling installation uninstalls normally'
+    Assert ((Get-FileHash -LiteralPath $oldData).Hash -ceq $hash) 'uninstalling the new sibling preserves old Android user data'
+}
 [void][IO.Directory]::CreateDirectory($root)
 Assert (-not (Test-Path -LiteralPath $registration)) 'unique fixture registration starts absent'
 $succeeded=$false
 try {
+    if($StaleReleaseOnly) {
+        Assert-FreshWithStaleRelease (Compile '1.2.1' 'stale-release-target' $id $staleId)
+        $succeeded=$true
+        return
+    }
     $old=Compile '1.0.6' 'old' $installedId
     $alias=$staleId;if($LegacyIdentity){$alias=$installedId}
     $new=Compile '1.0.7' 'new' $id $alias
@@ -257,9 +323,9 @@ try {
     Assert ((Run-Setup $old @() 'downgrade') -ne 0) 'downgrade is rejected'
     Assert ((Run-Setup $new @('/DIR='+$root+'\wrong-target') 'wrong-target') -ne 0) 'different explicit directory is rejected for an existing identity'
     Assert-Data $bytes;Assert-Data $servers
-    foreach($relative in @('update\server.txt','data\update\server.txt')){Write-File (Join-Path $installed $relative) "https://cloudx.playones.com/sd/YCsIY2UB/?d`r`n"}
+    foreach($relative in @('update\server.txt','data\update\server.txt')){Write-File (Join-Path $installed $relative) "https://updates.example.invalid/sd/retired/?d`r`n"}
     Assert ((Run-Setup $new @() 'official-repair') -eq 0) 'official retired endpoint can be repaired in place'
-    foreach($relative in @('update\server.txt','data\update\server.txt')){Assert ([IO.File]::ReadAllText((Join-Path $installed $relative)).Trim() -ceq 'https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/') ('official OTA address repaired: '+$relative)}
+    foreach($relative in @('update\server.txt','data\update\server.txt')){Assert ([IO.File]::ReadAllText((Join-Path $installed $relative)).Trim() -ceq 'https://updates.example.invalid/d/example/Artemis/ota/') ('official OTA address repaired: '+$relative)}
     Assert-Data $bytes
     $uninstall=Join-Path $installed 'unins000.exe'
     Assert ((Run-Setup $uninstall @() 'uninstall') -eq 0) 'native combined uninstaller succeeds'
@@ -273,6 +339,7 @@ try {
     $occupied=Join-Path $root 'unregistered';Write-File (Join-Path $occupied 'data\preferences.ini') 'untouched'
     Assert ((Run-Setup $new @('/DIR='+$occupied) 'unregistered') -ne 0) 'unregistered existing Android directory remains protected'
     Assert ([IO.File]::ReadAllText((Join-Path $occupied 'data\preferences.ini')) -ceq 'untouched') 'unregistered data remains unchanged'
+    Assert-FreshWithStaleRelease $new
     $succeeded=$true
 } finally {
     Write-File (Join-Path $root 'result.json') ([pscustomobject]@{success=$succeeded;fixture=$root;identity=$id;installedIdentity=$installedId;legacyIdentity=[bool]$LegacyIdentity;sourceHashes=$sourceHashes;assertions=@($results.ToArray());completedUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 6)
@@ -293,6 +360,14 @@ try {
         if($aliasLocation -ieq $activeAliasRoot -and (Test-Path -LiteralPath (Join-Path $activeAliasRoot 'unins000.exe'))){[void](Run-Setup (Join-Path $activeAliasRoot 'unins000.exe') @() 'cleanup-active-alias')}
         elseif($aliasLocation -ieq $staleMissingRoot){Remove-Item -LiteralPath $staleRegistration -Recurse -Force}
         else {throw 'Refusing to clean an alias registration outside this fixture.'}
+    }
+    if(Test-Path -LiteralPath $newRegistration) {
+        if($id -notlike 'ArtemisNativeUpgrade-*'){throw 'Refusing to clean a non-fixture release registration.'}
+        $releaseLocation=(Get-ItemProperty -LiteralPath $newRegistration).InstallLocation.TrimEnd('\')
+        $releaseUninstall=Join-Path $staleFreshTarget 'unins000.exe'
+        if($releaseLocation -ieq $staleFreshTarget -and (Test-Path -LiteralPath $releaseUninstall)){[void](Run-Setup $releaseUninstall @() 'cleanup-fresh-stale-release')}
+        elseif($releaseLocation -ieq $staleDefaultTarget -and (Test-Path -LiteralPath (Join-Path $staleDefaultTarget 'unins000.exe'))){[void](Run-Setup (Join-Path $staleDefaultTarget 'unins000.exe') @() 'cleanup-default-stale-release')}
+        elseif($releaseLocation -ieq $staleReleaseRoot){Remove-Item -LiteralPath $newRegistration -Recurse -Force}
     }
     Write-Host ('Evidence: '+$root)
 }

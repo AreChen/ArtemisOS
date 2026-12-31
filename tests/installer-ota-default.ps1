@@ -6,7 +6,7 @@ $fixture = Join-Path $parent ('artemisos-fixture-ota-default-' + [Guid]::NewGuid
 if (-not (Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Inno Setup compiler not found.' }
 if (Test-Path -LiteralPath $fixture) { throw 'Fixture path unexpectedly exists.' }
 [void][IO.Directory]::CreateDirectory($fixture)
-$want = 'https://cloudx.playones.com/d/CLOUD/Footage/EAPIL/Artemis/ota/'
+$want = 'https://updates.example.invalid/d/example/Artemis/ota/'
 function Assert([bool]$Ok, [string]$Message) {
     if (-not $Ok) { throw $Message }
     Write-Host "PASS: $Message"
@@ -95,8 +95,9 @@ try {
         'start-auto.vbs','start-software.vbs','carrier-operators.xml','使用说明.txt','licenses\fixture.txt','update\fixture.txt')) {
         Write-Fixture (Join-Path $fixture ('stage\' + $name)) 'inert fixture'
     }
-    $server = Join-Path $repo 'stage\update\server.txt'
-    if (Test-Path -LiteralPath $server) { Copy-Item -LiteralPath $server -Destination (Join-Path $fixture 'stage\update\server.txt') }
+    Write-Fixture (Join-Path $fixture 'stage\update\server.txt') $want
+    $cfg = Join-Path $fixture 'tools\InstallerOtaConfig.iss'
+    Write-Fixture $cfg ('#define RetiredShareHash "f97d117242464dfadb1f25df550fad8c434a53e368758708d0b0c51955b48ca9"' + [Environment]::NewLine + [IO.File]::ReadAllText($cfg))
     Write-Fixture (Join-Path $fixture 'stage\version.ini') "[ArtemisOS]`r`nVersion=1.0.0`r`n"
     Make-Sdk (Join-Path $fixture 'stage\sdk')
     $id = 'ArtemisOtaDefaultFixture' + [Guid]::NewGuid().ToString('N')
@@ -104,12 +105,12 @@ try {
     $fresh = Join-Path $fixture 'fresh'
     Run-Setup $setup $fresh
     Assert ((Read-Server $fresh 'update\server.txt') -ceq $want) 'fresh installation uses the direct HTTPS OTA repository'
-    $oldShare = 'https://cloudx.playones.com/sd/YCsIY2UB/?d'
+    $oldShare = 'https://updates.example.invalid/sd/retired/?d'
     foreach ($case in @(
         @{ Name = 'official'; Default = $oldShare; Override = $oldShare; DefaultWant = $want; OverrideWant = $want },
         @{ Name = 'mixed'; Default = $oldShare; Override = 'http://127.0.0.1:8181/'; DefaultWant = $want; OverrideWant = 'http://127.0.0.1:8181/' },
         @{ Name = 'custom'; Default = 'https://updates.example.invalid/ota/'; Override = 'https://other.example.invalid/custom/'; DefaultWant = 'https://updates.example.invalid/ota/'; OverrideWant = 'https://other.example.invalid/custom/' },
-        @{ Name = 'absent'; Default = 'https://cloudx.playones.com/sd/YCsIY2UB'; Override = ''; DefaultWant = $want; OverrideWant = '' }
+        @{ Name = 'absent'; Default = 'https://updates.example.invalid/sd/retired'; Override = ''; DefaultWant = $want; OverrideWant = '' }
     )) {
         $target = Join-Path $fixture $case.Name
         Make-Old $target $case.Default $case.Override
